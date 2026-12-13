@@ -1,0 +1,182 @@
+debug-effects: false
+
+# ============================================================
+# FantasyElements configuration
+# All sounds/particles/effects/durations are configurable.
+# ============================================================
+
+settings:
+  # Auto-delivery every N ticks (default 1200 = 60s)
+  delivery-interval-ticks: 1200
+  # Auto-stop delivery when player has all 6 skill items
+  delivery-stop-on-full: true
+  # Broadcast speedrunner elimination titles
+  broadcast-elimination: true
+  # Log every effect (sound/particle/potion) trigger to console when true
+  debug-effects: false
+
+# Periodic Speedrunner glow during active match
+glow:
+  enabled: true
+  interval-ticks: 100        # every 5s
+  duration-ticks: 60         # 3s visible glow
+  amplifier: 0
+  ambient: false
+  particles: false
+
+# Team name-tag colors (applied via Scoreboard Team management)
+teams:
+  speedrunner-color: GREEN   # NamedTextColor / ChatColor name
+  hunter-color: RED
+
+kits:
+  hunter:
+    armor:
+      helmet: IRON_HELMET
+      chestplate: IRON_CHESTPLATE
+      leggings: IRON_LEGGINGS
+      boots: IRON_BOOTS
+    items:
+      - { material: IRON_SWORD, amount: 1 }
+      - { material: IRON_AXE, amount: 1 }
+      - { material: IRON_PICKAXE, amount: 1 }
+      - { material: COOKED_BEEF, amount: 32 }
+  speedrunner:
+    armor:
+      helmet: LEATHER_HELMET
+      chestplate: LEATHER_CHESTPLATE
+      leggings: LEATHER_LEGGINGS
+      boots: LEATHER_BOOTS
+    items:
+      - { material: STONE_SWORD, amount: 1 }
+      - { material: STONE_AXE, amount: 1 }
+      - { material: STONE_PICKAXE, amount: 1 }
+      - { material: COOKED_BEEF, amount: 16 }
+
+skills:
+  ice:
+    enabled: true
+    radius: 10.0
+    freeze-duration-ticks: 100
+    freeze-sound: BLOCK_GLASS_BREAK
+    freeze-sound-volume: 1.0
+    freeze-sound-pitch: 1.5
+    freeze-particle: SNOWFLAKE
+    freeze-particle-count: 30
+    cooldown-seconds: 25
+    post-slow:
+      potion: SLOWNESS
+      duration-ticks: 100
+      amplifier: 1
+      ambient: true
+      particles: true
+  bomb:
+    enabled: true
+    fuse-ticks: 40
+    radius: 6.0
+    damage: 12.0
+    knockback: 1.5
+    destroy-blocks: false
+    warning-sound: ENTITY_TNT_PRIMED
+    warning-sound-volume: 1.0
+    warning-sound-pitch: 1.0
+    warning-particle: FLAME
+    warning-particle-count: 20
+    detonate-sound: ENTITY_GENERIC_EXPLODE
+    detonate-sound-volume: 1.5
+    detonate-sound-pitch: 1.0
+    detonate-particle: EXPLOSION
+    detonate-particle-count: 30
+    cooldown-seconds: 20
+  wind:
+    enabled: true
+    radius: 8.0
+    target-knockback: 1.6
+    target-upward: 1.0
+    self-boost: 1.2
+    self-upward: 0.8
+    sound: ITEM_WIND_CHARGE_THROW
+    sound-volume: 1.2
+    sound-pitch: 1.0
+    particle: CLOUD
+    particle-count: 40
+    cooldown-seconds: 15
+  sand:
+    enabled: true
+    radius: 7.0
+    duration-ticks: 120
+    pull-strength: 0.2
+    dot-damage: 1.0
+    dot-interval-ticks: 20
+    sound: BLOCK_SAND_PLACE
+    sound-volume: 1.0
+    sound-pitch: 0.8
+    particle: SAND
+    particle-count: 30
+    slowness:
+      potion: SLOWNESS
+      duration-ticks: 120
+      amplifier: 2
+    blindness:
+      potion: BLINDNESS
+      duration-ticks: 60
+      amplifier: 0
+    cooldown-seconds: 22
+  water:
+    enabled: true
+    range: 16.0
+    radius: 4.0
+    damage: 8.0
+    knockback: 2.0
+    slowness-ticks: 60
+    slowness-amplifier: 1
+    sound: ITEM_TRIDENT_THROW
+    sound-volume: 1.2
+    sound-pitch: 1.5
+    particle: SPLASH
+    particle-count: 40
+    cooldown-seconds: 18
+  transform:
+    enabled: true
+    cooldown-seconds: 30
+    duration-ticks: 300
+    mob-forms: [SHEEP, PIG, CREEPER, ZOMBIE]
+    block-forms: [OAK_LOG, STONE, HAY_BLOCK, CRAFTING_TABLE]
+    start-sound: BLOCK_PORTAL_TRIGGER
+    start-sound-volume: 1.0
+    start-sound-pitch: 1.0
+    end-sound: BLOCK_PORTAL_TRAVEL
+    end-sound-volume: 0.8
+    end-sound-pitch: 1.0
+    helix-particle: PORTAL
+    helix-particle-count: 60
+    enchant-particle: ENCHANT
+    enchant-particle-count: 40
+    cloud-particle: CLOUD
+    cloud-particle-count: 20
+
+game:
+  countdown-tick-sound: BLOCK_NOTE_BLOCK_HARP
+  countdown-tick-volume-base: 0.4
+  countdown-tick-pitch-base: 0.8
+  go-sound: BLOCK_NOTE_BLOCK_PLING
+  go-sound-volume: 1.5
+  go-sound-pitch: 2.0
+  tension-sound: BLOCK_NOTE_BLOCK_PLING
+  tension-volume-base: 0.5
+  tension-pitch-base: 0.6
+  # Eerie elimination audio (layered)
+  elimination-sounds:
+    - { sound: ENTITY_WARDEN_SONIC_BOOM, volume: 1.2, pitch: 0.6 }
+    - { sound: AMBIENT_CAVE, volume: 1.0, pitch: 0.5 }
+    - { sound: ENTITY_WITHER_SPAWN, volume: 0.8, pitch: 0.7 }
+  elimination-particle: SOUL
+  elimination-particle-2: SMOKE_NORMAL
+  elimination-particle-count: 60
+  elimination-particle-count-2: 40
+  hunter-win-sound: ENTITY_ENDER_DRAGON_GROWL
+  hunter-win-sound-volume: 1.0
+  hunter-win-sound-pitch: 1.0
+  speedrunner-win-sound: ENTITY_PLAYER_LEVELUP
+  speedrunner-win-sound-volume: 1.0
+  speedrunner-win-sound-pitch: 1.0

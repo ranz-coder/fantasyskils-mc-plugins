@@ -1,0 +1,35 @@
+name: FantasyElements
+version: '1.2.1'
+main: ranzplugins.fantasy.Main
+api-version: '1.21'
+description: Hunter vs Speedrunner elemental abilities with safe PacketEvents integration (Revision v3.1).
+authors: [ranzplugins]
+softdepend: [PacketEvents]
+commands:
+  fskill:
+    description: Manage roles, kits, abilities, GUI, and the match loop.
+    usage: |
+      /fskill gui
+      /fskill role <player> <hunter|speedrunner|none>
+      /fskill <player> <true|false>
+      /fskill kits <give|reset>
+      /fskill start <countdown_duration> <survive_duration>   (e.g. 10s 5m, 1m30s 2h, 30 1d)
+      /fskill stop
+      /fskill reload
+  skill:
+    description: Quick skill access (GUI or direct cast) and admin shortcuts.
+    usage: |
+      /skill gui
+      /skill <freeze|bomb|wind|sand|water|transform>
+      /skill role <player> <hunter|speedrunner|none>
+      /skill <player> <true|false>
+      /skill start <countdown_duration> <survive_duration>
+      /skill stop
+      /skill reload
+permissions:
+  fantasy.admin:
+    description: Manage roles, abilities, kits, GUI, and the match.
+    default: op
+  fantasy.use:
+    description: Use /skill to open the GUI or cast unlocked skills.
+    default: true
