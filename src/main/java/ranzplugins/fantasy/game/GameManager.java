@@ -1,407 +1,302 @@
 package ranzplugins.fantasy.game;
 
-import ranzplugins.fantasy.Main;
-import ranzplugins.fantasy.managers.RoleManager;
-import org.bukkit.Bukkit;
-import org.bukkit.ChatColor;
-import org.bukkit.configuration.ConfigurationSection;
-import org.bukkit.entity.Player;
-import org.bukkit.scheduler.BukkitTask;
-
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.logging.Level;
+import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
+import org.bukkit.entity.Player;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
+import org.bukkit.scheduler.BukkitTask;
+import ranzplugins.fantasy.Main;
+import ranzplugins.fantasy.managers.EffectManager;
+import ranzplugins.fantasy.managers.RoleManager.Role;
+import ranzplugins.fantasy.skills.SkillType;
+import ranzplugins.fantasy.utils.DurationParser;
 
-/**
- * Drives the Hunter vs Speedrunner match loop:
- *   Pre-game countdown -> Active match (survive timer + tension audio)
- *   -> Win condition broadcast & cleanup.
- *
- * Every tick is guarded with null/online/world checks; tasks are tracked
- * via TaskManager so they are cancelled cleanly on disable.
- */
-public class GameManager {
+/** Countdown, survival timer, glow, item delivery, eliminations and the end-of-match reset. */
+public final class GameManager {
+    public enum Phase { IDLE, COUNTDOWN, ACTIVE }
 
-  public enum Phase { IDLE, COUNTDOWN, ACTIVE, ENDED }
+    private final Main plugin;
+    private final Set<UUID> participants = new HashSet<>();
+    private final Set<UUID> eliminated = new HashSet<>();
+    private final Map<UUID, String> speedrunners = new LinkedHashMap<>();
+    private final List<BukkitTask> tasks = new ArrayList<>();
+    private Phase phase = Phase.IDLE;
+    private long remaining;
+    private long surviveSeconds;
+    private long secondsSinceDelivery;
+    private String lastFall;
 
-  private final Main plugin;
-  private Phase phase = Phase.IDLE;
-  private long surviveSeconds;
-  private long remainingSeconds;
-  private BukkitTask mainTask;
-  private BukkitTask postEndTask;
-
-  public GameManager(Main plugin) {
-    this.plugin = plugin;
-  }
-
-  public boolean isMatchActive() { return phase == Phase.ACTIVE; }
-  public boolean isCountdownPhase() { return phase == Phase.COUNTDOWN; }
-  public Phase getPhase() { return phase; }
-  public long getRemainingSeconds() { return remainingSeconds; }
-
-  /** Returns the remaining time as a formatted human-readable string. */
-  public String getFormattedRemaining() {
-    return ranzplugins.fantasy.utils.DurationParser.formatRemaining(remainingSeconds);
-  }
-
-  public boolean startMatch(long countdownSeconds, long surviveSeconds) {
-    if (countdownSeconds < 3 || surviveSeconds < 5) return false;
-    boolean hasOnlineSpeedrunner = false;
-    for (Player player : safePlayers()) {
-      if (plugin.getRoleManager().getRole(player) == RoleManager.Role.SPEEDRUNNER) {
-        hasOnlineSpeedrunner = true;
-        break;
-      }
+    public GameManager(Main plugin) {
+        this.plugin = plugin;
     }
-    if (!hasOnlineSpeedrunner) return false;
 
-    if (postEndTask != null) {
-      try { postEndTask.cancel(); } catch (IllegalStateException ignored) {}
-      try { plugin.getTaskManager().cancel(postEndTask); } catch (Throwable ignored) {}
-      postEndTask = null;
-    }
-    if (phase != Phase.IDLE) forceStop("Restarting match");
-    if (plugin.getDeliveryManager() != null) plugin.getDeliveryManager().stop();
-    if (plugin.getScoreboardManager() != null) plugin.getScoreboardManager().clearAll();
-    if (plugin.getCooldownManager() != null) plugin.getCooldownManager().clearAll();
-    if (plugin.getActionBarManager() != null) plugin.getActionBarManager().clearAll();
-    if (plugin.getGlowManager() != null) plugin.getGlowManager().removeAll();
-    try { plugin.getTaskManager().cancelMatchTasks(); } catch (Throwable ignored) {}
-    // Clean state reset: cancel any leftover tasks (own main task, glow,
-    // delivery, etc. are restarted by their own managers, but make sure
-    // no stale per-match timer lingers).
-    cancelMain();
-    // Clear every frozen entity (including mobs from the prior round) and
-    // every player's transform state before the new match begins.
-    try { plugin.getFreezeManager().cleanupAll(); } catch (Throwable ignored) {}
-    for (Player p : safePlayers()) {
-      try {
-        plugin.getFreezeManager().unfreeze(p);
-        plugin.getTransformManager().endTransform(p);
-        plugin.getDataManager().setEliminated(p, false);
-      } catch (Throwable ignored) {}
-    }
-    this.surviveSeconds = surviveSeconds;
-    this.remainingSeconds = surviveSeconds;
-    this.phase = Phase.COUNTDOWN;
+    public Phase getPhase() { return phase; }
+    public boolean isMatchActive() { return phase == Phase.ACTIVE; }
+    public boolean isCountdownPhase() { return phase == Phase.COUNTDOWN; }
+    public long getRemainingSeconds() { return remaining; }
+    public String getFormattedRemaining() { return DurationParser.formatRemaining(remaining); }
+    public boolean isEliminated(UUID id) { return eliminated.contains(id); }
+    public boolean isParticipant(UUID id) { return participants.contains(id); }
+    public Map<UUID, String> speedrunners() { return speedrunners; }
 
-    // Reset states and apply kits to all role-assigned players
-    for (Player p : safePlayers()) {
-      try {
-        plugin.getDataManager().setEliminated(p, false);
-        plugin.getFreezeManager().unfreeze(p);
-        plugin.getTransformManager().endTransform(p);
-        // Synchronize team name-tag color with the player's role.
-        try { plugin.getTeamManager().applyRole(p); } catch (Throwable ignored) {}
-        var role = plugin.getRoleManager().getRole(p);
-        if (role != RoleManager.Role.NONE) {
-          // Match participants start in SURVIVAL regardless of prior state.
-          try { p.setGameMode(org.bukkit.GameMode.SURVIVAL); } catch (Throwable ignored) {}
-          plugin.getKitManager().applyKit(p, role);
-          plugin.getItemManager().removeAllSkillItems(p);
-          p.setWalkSpeed(0f);
-          p.setFlySpeed(0f);
-          p.setFoodLevel(20);
-          try { p.setHealth(20.0); } catch (Throwable ignored) {}
+    /** @return false if there is no online Speedrunner to play. */
+    public boolean startMatch(long countdownSeconds, long survive) {
+        if (Bukkit.getOnlinePlayers().stream()
+                .noneMatch(p -> plugin.getRoleManager().getRole(p) == Role.SPEEDRUNNER)) {
+            return false;
         }
-      } catch (Throwable ignored) {}
+        if (phase != Phase.IDLE) finish();
+        surviveSeconds = survive;
+        lastFall = null;
+        remaining = countdownSeconds;
+        phase = Phase.COUNTDOWN;
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            enroll(player);
+        }
+        plugin.getScoreboardManager().update();
+        repeat(0L, 20L, this::countdown);
+        return true;
     }
 
-    final long[] count = {countdownSeconds};
-    ConfigurationSection game = plugin.cfg().getConfigurationSection("game");
-    String tickSound = cfgStr(game, "countdown-tick-sound", "BLOCK_NOTE_BLOCK_HARP");
-    float tickVol = (float) cfgDouble(game, "countdown-tick-volume-base", 0.4);
-    float tickPitch = (float) cfgDouble(game, "countdown-tick-pitch-base", 0.8);
-    String goSound = cfgStr(game, "go-sound", "BLOCK_NOTE_BLOCK_PLING");
-    float goVol = (float) cfgDouble(game, "go-sound-volume", 1.5);
-    float goPitch = (float) cfgDouble(game, "go-sound-pitch", 2.0);
+    /** Adds a player with a Hunter or Speedrunner role and equips them. */
+    public void enroll(Player player) {
+        Role role = plugin.getRoleManager().getRole(player);
+        if (role == Role.NONE || phase == Phase.IDLE) return;
+        UUID id = player.getUniqueId();
+        if (role == Role.SPEEDRUNNER) speedrunners.put(id, player.getName());
+        else speedrunners.remove(id);
+        if (!participants.add(id)) return;
+        plugin.getDataManager().setResetPending(id, false);
+        if (!player.isDead()) {
+            prepare(player, role);
+            deliverAll(player); // does nothing until the match is active
+        }
+    }
 
-    mainTask = plugin.getServer().getScheduler().runTaskTimer(plugin, new Runnable() {
-      @Override
-      public void run() {
-        if (phase != Phase.COUNTDOWN) return;
-        long left = count[0];
-        if (left > 0) {
-          String title = ChatColor.AQUA + "" + ChatColor.BOLD + left;
-          String subtitle = ChatColor.GRAY + "Get ready...";
-          for (Player p : safePlayers()) {
+    /** Removes a player whose role became none. */
+    public void withdraw(Player player) {
+        if (!participants.remove(player.getUniqueId())) return;
+        speedrunners.remove(player.getUniqueId());
+        reset(player);
+    }
+
+    public void prepare(Player player, Role role) {
+        clearState(player);
+        player.setGameMode(GameMode.SURVIVAL);
+        plugin.getKitManager().applyKit(player, role);
+        player.setHealth(Math.min(20, player.getMaxHealth()));
+        player.setFoodLevel(20);
+        player.setSaturation(5);
+        player.setFireTicks(0);
+    }
+
+    private void clearState(Player player) {
+        UUID id = player.getUniqueId();
+        plugin.getTransformManager().end(player);
+        plugin.getFreezeManager().release(id);
+        plugin.getTaskManager().cancel(id);
+        plugin.getCooldownManager().clear(id);
+        for (PotionEffect effect : new ArrayList<>(player.getActivePotionEffects())) {
+            player.removePotionEffect(effect.getType());
+        }
+    }
+
+    /** Back to survival with an empty inventory. */
+    public void reset(Player player) {
+        clearState(player);
+        player.setGameMode(GameMode.SURVIVAL);
+        plugin.getKitManager().clearKit(player);
+        player.setFireTicks(0);
+        plugin.getDataManager().setResetPending(player.getUniqueId(), false);
+    }
+
+    private void repeat(long delay, long period, Runnable body) {
+        tasks.add(Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             try {
-              p.sendTitle(title, subtitle, 0, 18, 2);
-              float volOffset = (countdownSeconds - left) * 0.1f;
-              plugin.getEffectManager().playSound(p, tickSound, tickVol + volOffset, tickPitch + volOffset);
-            } catch (Throwable ignored) {}
-          }
-          count[0]--;
-        } else {
-          String goTitle = ChatColor.GREEN + "" + ChatColor.BOLD + "GO!";
-          String goSub = ChatColor.YELLOW + "Survive!";
-          for (Player p : safePlayers()) {
-            try {
-              p.sendTitle(goTitle, goSub, 0, 24, 4);
-              plugin.getEffectManager().playSound(p, goSound, goVol, goPitch);
-              p.setWalkSpeed(0.2f);
-              p.setFlySpeed(0.1f);
-            } catch (Throwable ignored) {}
-          }
-          phase = Phase.ACTIVE;
-          cancelMain();
-          // Instant skill delivery: grant the next missing skill item to
-          // every active Speedrunner immediately, so they don't have to
-          // wait a full minute for the first batch.
-          try { plugin.getDeliveryManager().deliverAllNow(); } catch (Throwable ignored) {}
-          startActive();
-        }
-      }
-    }, 0L, 20L);
-    plugin.getTaskManager().register(mainTask);
-    return true;
-  }
-
-  private void startActive() {
-    mainTask = plugin.getServer().getScheduler().runTaskTimer(plugin, () -> {
-      if (phase != Phase.ACTIVE) return;
-      if (allSpeedrunnersEliminated()) {
-        endMatch(false);
-        return;
-      }
-      // Play the 10-second warning on the actual 10-second mark, then
-      // escalate once per second through the final second.
-      if (remainingSeconds > 0 && remainingSeconds <= 10) {
-        playTensionTick((int) remainingSeconds);
-      }
-      remainingSeconds--;
-      if (remainingSeconds <= 0) {
-        endMatch(true);
-        return;
-      }
-    }, 20L, 20L);
-    plugin.getTaskManager().register(mainTask);
-  }
-
-  private void playTensionTick(int secondsLeft) {
-    ConfigurationSection game = plugin.cfg().getConfigurationSection("game");
-    String sound = cfgStr(game, "tension-sound", "BLOCK_NOTE_BLOCK_PLING");
-    float baseVol = (float) cfgDouble(game, "tension-volume-base", 0.5);
-    float basePitch = (float) cfgDouble(game, "tension-pitch-base", 0.6);
-    float scale = (11 - secondsLeft) / 10f; // 0.1 .. 1.0
-    float vol = baseVol + scale * 0.8f;
-    float pitch = basePitch + scale * 1.4f;
-    for (Player p : safePlayers()) {
-      try { plugin.getEffectManager().playSound(p, sound, vol, pitch); } catch (Throwable ignored) {}
-    }
-  }
-
-  private boolean allSpeedrunnersEliminated() {
-    boolean anyAssigned = false;
-    for (java.util.UUID id : plugin.getRoleManager().getAssignedSpeedrunnerIds()) {
-      anyAssigned = true;
-      Player player = Bukkit.getPlayer(id);
-      // A disconnected Speedrunner cannot survive the active round.
-      if (player != null && player.isOnline() && !plugin.getDataManager().isEliminated(player)
-          && player.getGameMode() != org.bukkit.GameMode.SPECTATOR) {
-        return false;
-      }
-    }
-    return anyAssigned;
-  }
-
-  /** Called after death/quit to settle a last-Speedrunner elimination immediately. */
-  public void checkWinConditions() {
-    if (phase == Phase.ACTIVE && allSpeedrunnersEliminated()) endMatch(false);
-  }
-
-  public void endMatch(boolean speedrunnersWin) {
-    if (phase == Phase.ENDED || phase == Phase.IDLE) return;
-
-    // Send the victory title and sound before clearing UI/effects/inventory.
-    ConfigurationSection game = plugin.cfg().getConfigurationSection("game");
-    String hunterWinSound = cfgStr(game, "hunter-win-sound", "ENTITY_ENDER_DRAGON_GROWL");
-    String speedWinSound = cfgStr(game, "speedrunner-win-sound", "ENTITY_PLAYER_LEVELUP");
-    String title = speedrunnersWin
-        ? ChatColor.GREEN + "" + ChatColor.BOLD + "SPEEDRUNNERS WIN!"
-        : ChatColor.RED + "" + ChatColor.BOLD + "HUNTERS WIN!";
-    String subtitle = speedrunnersWin
-        ? ChatColor.YELLOW + "They survived!"
-        : ChatColor.GRAY + "All speedrunners eliminated.";
-    String sound = speedrunnersWin ? speedWinSound : hunterWinSound;
-    for (Player p : safePlayers()) {
-      try {
-        p.sendTitle(title, subtitle, 0, 60, 10);
-        plugin.getEffectManager().playSound(p, sound, 1.0f, 1.0f);
-      } catch (Throwable ignored) {}
-    }
-
-    phase = Phase.ENDED;
-    try { plugin.getTaskManager().cancelMatchTasks(); } catch (Throwable ignored) {}
-    cancelMain();
-    if (plugin.getDeliveryManager() != null) plugin.getDeliveryManager().stop();
-    if (plugin.getScoreboardManager() != null) plugin.getScoreboardManager().clearAll();
-    if (plugin.getCooldownManager() != null) plugin.getCooldownManager().clearAll();
-    if (plugin.getActionBarManager() != null) plugin.getActionBarManager().clearAll();
-    try { plugin.getFreezeManager().cleanupAll(); } catch (Throwable ignored) {}
-
-    for (Player p : safePlayers()) {
-      try {
-        // Restore hidden equipment/visibility before the complete inventory
-        // wipe, otherwise the transform fallback snapshot could repopulate it.
-        plugin.getTransformManager().endTransform(p);
-        p.setWalkSpeed(0.2f);
-        p.setFlySpeed(0.1f);
-      } catch (Throwable ignored) {}
-    }
-    wipeAllInventories();
-
-    postEndTask = plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
-      try {
-        if (phase != Phase.ENDED) return;
-        phase = Phase.IDLE;
-        remainingSeconds = 0;
-        surviveSeconds = 0;
-        for (Player p : safePlayers()) {
-          try {
-            plugin.getDataManager().setEliminated(p, false);
-            plugin.getFreezeManager().unfreeze(p);
-            plugin.getTransformManager().endTransform(p);
-          } catch (Throwable ignored) {}
-        }
-      } catch (Throwable ignored) {}
-      finally {
-        postEndTask = null;
-      }
-    }, 100L);
-    plugin.getTaskManager().register(postEndTask);
-  }
-
-  public boolean forceStop(String reason) {
-    if (phase == Phase.IDLE) return false;
-    if (postEndTask != null) {
-      try { postEndTask.cancel(); } catch (IllegalStateException ignored) {}
-      try { plugin.getTaskManager().cancel(postEndTask); } catch (Throwable ignored) {}
-      postEndTask = null;
-    }
-    try { plugin.getTaskManager().cancelMatchTasks(); } catch (Throwable ignored) {}
-    cancelMain();
-    phase = Phase.IDLE;
-    if (plugin.getDeliveryManager() != null) plugin.getDeliveryManager().stop();
-    if (plugin.getScoreboardManager() != null) plugin.getScoreboardManager().clearAll();
-    if (plugin.getCooldownManager() != null) plugin.getCooldownManager().clearAll();
-    if (plugin.getActionBarManager() != null) plugin.getActionBarManager().clearAll();
-    try { plugin.getFreezeManager().cleanupAll(); } catch (Throwable ignored) {}
-    for (Player p : safePlayers()) {
-      try {
-        p.setWalkSpeed(0.2f);
-        p.setFlySpeed(0.1f);
-        plugin.getTransformManager().endTransform(p);
-        plugin.getDataManager().setEliminated(p, false);
-      } catch (Throwable ignored) {}
-    }
-    wipeAllInventories();
-    try {
-      Bukkit.broadcastMessage(ChatColor.YELLOW + "[FantasyElements] Match stopped: " + reason);
-    } catch (Throwable ignored) {}
-    return true;
-  }
-
-  /** Cleanly stops match state during plugin disable without destroying player inventory. */
-  public void shutdown() {
-    boolean wasInMatch = phase != Phase.IDLE;
-    if (postEndTask != null) {
-      try { postEndTask.cancel(); } catch (IllegalStateException ignored) {}
-      try { plugin.getTaskManager().cancel(postEndTask); } catch (Throwable ignored) {}
-      postEndTask = null;
-    }
-    try { plugin.getTaskManager().cancelMatchTasks(); } catch (Throwable ignored) {}
-    cancelMain();
-    phase = Phase.IDLE;
-    remainingSeconds = 0;
-    surviveSeconds = 0;
-    if (plugin.getDeliveryManager() != null) plugin.getDeliveryManager().stop();
-    if (plugin.getScoreboardManager() != null) plugin.getScoreboardManager().clearAll();
-    if (plugin.getCooldownManager() != null) plugin.getCooldownManager().clearAll();
-    if (plugin.getActionBarManager() != null) plugin.getActionBarManager().clearAll();
-    try { plugin.getFreezeManager().cleanupAll(); } catch (Throwable ignored) {}
-    for (Player player : safePlayers()) {
-      try {
-        plugin.getTransformManager().cleanup(player);
-        plugin.getGlowManager().remove(player);
-        plugin.getDataManager().setEliminated(player, false);
-        if (wasInMatch) {
-          RoleManager.Role role = plugin.getRoleManager().getRole(player);
-          if (role == RoleManager.Role.HUNTER || role == RoleManager.Role.SPEEDRUNNER) {
-            player.setGameMode(org.bukkit.GameMode.SURVIVAL);
-            player.setWalkSpeed(0.2f);
-            player.setFlySpeed(0.1f);
-          }
-        }
-      } catch (Throwable ignored) {}
-    }
-  }
-
-  /**
-   * Clears the entire inventory (main, armor, offhand, cursor, crafting
-   * matrix) of every Hunter and Speedrunner, restores SURVIVAL gamemode,
-   * and removes all potion, freeze, and transform effects. Used at match end.
-   */
-  private void wipeAllInventories() {
-    for (Player p : safePlayers()) {
-      try {
-        var role = plugin.getRoleManager().getRole(p);
-        if (role != RoleManager.Role.HUNTER && role != RoleManager.Role.SPEEDRUNNER) continue;
-        // Restore SURVIVAL gamemode at match end.
-        try { p.setGameMode(org.bukkit.GameMode.SURVIVAL); } catch (Throwable ignored) {}
-        try { p.closeInventory(); } catch (Throwable ignored) {}
-        var inv = p.getInventory();
-        inv.clear();
-        inv.setHelmet(null);
-        inv.setChestplate(null);
-        inv.setLeggings(null);
-        inv.setBoots(null);
-        inv.setItemInOffHand(null);
-        try {
-          // Cursor + crafting matrix
-          p.setItemOnCursor(null);
-          var top = p.getOpenInventory().getTopInventory();
-          if (top != null && top.getSize() >= 5) {
-            for (int i = 1; i <= 4; i++) {
-              try { top.setItem(i, null); } catch (Throwable ignored) {}
+                body.run();
+            } catch (RuntimeException e) {
+                plugin.getLogger().log(Level.WARNING, "Match tick failed", e);
             }
-          }
-        } catch (Throwable ignored) {}
-        try { p.updateInventory(); } catch (Throwable ignored) {}
-        // Clear all potion effects
-        try {
-          for (var pe : p.getActivePotionEffects()) {
-            try { p.removePotionEffect(pe.getType()); } catch (Throwable ignored) {}
-          }
-        } catch (Throwable ignored) {}
-        // End transforms and unfreeze (defensive; already done above but safe)
-        try { plugin.getTransformManager().endTransform(p); } catch (Throwable ignored) {}
-        try { plugin.getFreezeManager().unfreeze(p); } catch (Throwable ignored) {}
-      } catch (Throwable ignored) {}
+        }, delay, period));
     }
-  }
 
-  private void cancelMain() {
-    if (mainTask != null) {
-      try { mainTask.cancel(); } catch (IllegalStateException ignored) {}
-      try { plugin.getTaskManager().cancel(mainTask); } catch (Throwable ignored) {}
-      mainTask = null;
+    private void cancelTasks() {
+        tasks.forEach(BukkitTask::cancel);
+        tasks.clear();
     }
-  }
 
-  private Iterable<Player> safePlayers() {
-    List<Player> list = new ArrayList<>();
-    for (Player p : Bukkit.getOnlinePlayers()) {
-      if (p != null && p.isOnline() && p.isValid()) list.add(p);
+    private void countdown() {
+        if (phase != Phase.COUNTDOWN) return;
+        if (remaining > 0) {
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                plugin.getEffectManager().title(player, "&b&l" + remaining, "&7Get ready...", 900);
+                cue(player, "game.countdown-tick-sound", "BLOCK_NOTE_BLOCK_HARP",
+                        (float) number("game.countdown-tick-volume-base", 0.4),
+                        (float) number("game.countdown-tick-pitch-base", 0.8));
+            }
+            remaining--;
+            return;
+        }
+        go();
     }
-    return list;
-  }
 
-  private double cfgDouble(ConfigurationSection s, String key, double def) {
-    return s == null ? def : s.getDouble(key, def);
-  }
+    private void go() {
+        cancelTasks();
+        phase = Phase.ACTIVE;
+        remaining = surviveSeconds;
+        secondsSinceDelivery = 0;
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            plugin.getEffectManager().title(player, "&a&lGO!", "&eSurvive!", 1200);
+            cue(player, "game.go-sound", "BLOCK_NOTE_BLOCK_PLING",
+                    (float) number("game.go-sound-volume", 1.5), (float) number("game.go-sound-pitch", 2));
+            deliverAll(player);
+        }
+        repeat(20L, 20L, this::activeSecond);
+        long glow = Math.max(1, (long) number("glow.interval-ticks", 100));
+        repeat(1L, glow, this::glow);
+        plugin.getScoreboardManager().update();
+    }
 
-  private String cfgStr(ConfigurationSection s, String key, String def) {
-    return s == null ? def : s.getString(key, def);
-  }
+    private void activeSecond() {
+        if (phase != Phase.ACTIVE) return;
+        remaining--;
+        if (checkHuntersWin()) return;
+        if (remaining <= 0) {
+            // A Speedrunner has to be alive and online to claim the win.
+            boolean survived = speedrunners.keySet().stream()
+                    .anyMatch(id -> !eliminated.contains(id) && Bukkit.getPlayer(id) != null);
+            end(survived);
+            return;
+        }
+        if (remaining <= 10) tension((int) remaining);
+        long interval = Math.max(1, (long) number("settings.delivery-interval-ticks", 1200) / 20);
+        if (++secondsSinceDelivery >= interval) {
+            secondsSinceDelivery = 0;
+            Bukkit.getOnlinePlayers().forEach(this::deliverNext);
+        }
+    }
+
+    /** Note blocks that get louder and higher from 10 seconds down to 1. */
+    private void tension(int secondsLeft) {
+        float progress = (10 - secondsLeft) / 9f;
+        float volume = (float) number("game.tension-volume-base", 0.2) + 0.8f * progress;
+        float pitch = (float) number("game.tension-pitch-base", 0.6) + 1.4f * progress;
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            cue(player, "game.tension-sound", "BLOCK_NOTE_BLOCK_PLING", volume, pitch);
+        }
+    }
+
+    private boolean eligibleForItems(Player player) {
+        UUID id = player.getUniqueId();
+        return phase == Phase.ACTIVE && speedrunners.containsKey(id) && !eliminated.contains(id)
+                && !player.isDead() && plugin.getDataManager().isAbilitiesEnabled(id);
+    }
+
+    /** Every missing skill item at once: at GO, and when abilities are switched on mid-match. */
+    public void deliverAll(Player player) {
+        if (!eligibleForItems(player)) return;
+        for (SkillType type : SkillType.values()) {
+            plugin.getItemManager().giveSkillItem(player, type);
+        }
+    }
+
+    /** Replenishment: one missing item per interval, nothing once the set is complete. */
+    private void deliverNext(Player player) {
+        if (!eligibleForItems(player)) return;
+        for (SkillType type : SkillType.values()) {
+            if (plugin.getItemManager().giveSkillItem(player, type)) {
+                plugin.getActionBarManager().notice(player, "&bReceived: " + type.getDisplayName());
+                return;
+            }
+        }
+    }
+
+    private void glow() {
+        if (phase != Phase.ACTIVE || !plugin.getConfig().getBoolean("glow.enabled", true)) return;
+        for (UUID id : speedrunners.keySet()) {
+            Player player = Bukkit.getPlayer(id);
+            // A glowing outline would give a disguise away, so transformed players are skipped.
+            if (player == null || eliminated.contains(id) || player.getGameMode() == GameMode.SPECTATOR
+                    || plugin.getTransformManager().isTransformed(player)) continue;
+            player.addPotionEffect(new PotionEffect(PotionEffectType.GLOWING,
+                    Math.max(1, (int) number("glow.duration-ticks", 60)), (int) number("glow.amplifier", 0),
+                    plugin.getConfig().getBoolean("glow.ambient", false),
+                    plugin.getConfig().getBoolean("glow.particles", false)));
+        }
+    }
+
+    /** @param note who fell and how, repeated on the win screen if this ends the match. */
+    public void eliminate(Player player, String note) {
+        if (speedrunners.containsKey(player.getUniqueId())) lastFall = note;
+        eliminated.add(player.getUniqueId());
+        player.removePotionEffect(PotionEffectType.GLOWING);
+    }
+
+    /** @return true if the last Speedrunner is gone and the match has ended. */
+    public boolean checkHuntersWin() {
+        if (phase != Phase.ACTIVE || !eliminated.containsAll(speedrunners.keySet())) return false;
+        end(false);
+        return true;
+    }
+
+    private void end(boolean speedrunnersWin) {
+        if (phase == Phase.IDLE) return;
+        finish();
+        String title = speedrunnersWin ? "&a&lSPEEDRUNNERS WIN!" : "&c&lHUNTERS WIN!";
+        // The win title replaces the death title almost at once, so keep the last death visible.
+        String subtitle = speedrunnersWin ? "&eThey survived!"
+                : lastFall != null ? lastFall : "&7All speedrunners eliminated.";
+        String key = speedrunnersWin ? "speedrunner-win-sound" : "hunter-win-sound";
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            plugin.getEffectManager().title(player, title, subtitle, 3000);
+            cue(player, "game." + key,
+                    speedrunnersWin ? "ENTITY_PLAYER_LEVELUP" : "ENTITY_ENDER_DRAGON_GROWL",
+                    (float) number("game." + key + "-volume", 1), (float) number("game." + key + "-pitch", 1));
+        }
+    }
+
+    public boolean forceStop(String reason) {
+        if (phase == Phase.IDLE) return false;
+        finish();
+        Bukkit.broadcast(EffectManager.text("&e[FantasyElements] Match stopped: " + reason));
+        return true;
+    }
+
+    /** Ends everything immediately. Offline or dead players are reset when they come back. */
+    private void finish() {
+        cancelTasks();
+        phase = Phase.IDLE;
+        remaining = 0;
+        plugin.getTaskManager().cancelAll();
+        plugin.getFreezeManager().releaseAll();
+        plugin.getTransformManager().endAll();
+        plugin.getCooldownManager().clearAll();
+        for (UUID id : participants) {
+            Player player = Bukkit.getPlayer(id);
+            if (player == null || player.isDead()) plugin.getDataManager().setResetPending(id, true);
+            else reset(player);
+        }
+        participants.clear();
+        eliminated.clear();
+        speedrunners.clear();
+        plugin.getScoreboardManager().update();
+    }
+
+    private void cue(Player player, String path, String fallback, float volume, float pitch) {
+        plugin.getEffectManager().playSoundTo(player,
+                plugin.getConfig().getString(path, fallback), volume, pitch);
+    }
+
+    private double number(String path, double fallback) {
+        return plugin.getConfig().getDouble(path, fallback);
+    }
 }

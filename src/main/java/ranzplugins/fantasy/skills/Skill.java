@@ -1,77 +1,69 @@
 package ranzplugins.fantasy.skills;
 
-import ranzplugins.fantasy.Main;
-import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.FluidCollisionMode;
+import org.bukkit.Location;
 import org.bukkit.entity.Player;
-import org.jetbrains.annotations.Nullable;
+import org.bukkit.util.RayTraceResult;
+import org.bukkit.util.Vector;
+import ranzplugins.fantasy.Main;
+import ranzplugins.fantasy.managers.EffectManager;
+import ranzplugins.fantasy.utils.Targets;
 
 public abstract class Skill {
+    protected final Main plugin;
+    private final SkillType type;
 
-  protected final Main plugin;
-  protected final SkillType type;
-
-  public Skill(Main plugin, SkillType type) {
-    this.plugin = plugin;
-    this.type = type;
-  }
-
-  public SkillType getType() { return type; }
-
-  public abstract void cast(Player caster);
-
-  protected ConfigurationSection cfg() {
-    return plugin.cfg().getConfigurationSection("skills." + type.name().toLowerCase());
-  }
-
-  public String cooldownKey() { return "skill_" + type.name().toLowerCase(); }
-
-  public long cooldownMillis() {
-    ConfigurationSection s = cfg();
-    if (s == null) return 0L;
-    return s.getLong("cooldown-seconds", 0) * 1000L;
-  }
-
-  public boolean isEnabled() {
-    ConfigurationSection s = cfg();
-    return s != null && s.getBoolean("enabled", true);
-  }
-
-  public boolean canCast(Player caster) {
-    if (caster == null || !caster.isOnline()) return false;
-    if (!isEnabled()) {
-      plugin.getEffectManager().sendActionBar(caster, "§cThis skill is disabled.");
-      return false;
+    protected Skill(Main plugin, SkillType type) {
+        this.plugin = plugin;
+        this.type = type;
     }
-    if (plugin.getCooldownManager().isOnCooldown(caster, cooldownKey())) {
-      long rem = plugin.getCooldownManager().remainingMillis(caster, cooldownKey());
-      double secs = Math.ceil(rem / 1000.0);
-      plugin.getEffectManager().sendActionBar(caster, "§6" + type.getDisplayName() + " §7cooldown: §e" + (int) secs + "s");
-      return false;
+
+    /** Called only after every rule has passed and the cooldown has started. */
+    public abstract void cast(Player caster);
+
+    public boolean isEnabled() {
+        return plugin.getConfig().getBoolean(path("enabled"), true);
     }
-    return true;
-  }
 
-  protected void applyCooldown(Player caster) {
-    plugin.getCooldownManager().setCooldown(caster, cooldownKey(), cooldownMillis());
-  }
+    public double cooldownSeconds() {
+        return num("cooldown-seconds", 0);
+    }
 
-  protected double d(@Nullable ConfigurationSection s, String key, double def) {
-    return s == null ? def : s.getDouble(key, def);
-  }
+    private String path(String key) {
+        return "skills." + type.key() + "." + key;
+    }
 
-  protected int i(@Nullable ConfigurationSection s, String key, int def) {
-    return s == null ? def : s.getInt(key, def);
-  }
+    protected double num(String key, double fallback) {
+        return Math.max(0, plugin.getConfig().getDouble(path(key), fallback));
+    }
 
-  protected String str(@Nullable ConfigurationSection s, String key, String def) {
-    return s == null ? def : s.getString(key, def);
-  }
+    protected int whole(String key, int fallback) {
+        return Math.max(0, plugin.getConfig().getInt(path(key), fallback));
+    }
 
-  protected float f(@Nullable ConfigurationSection s, String key, float def) {
-    return s == null ? def : (float) s.getDouble(key, def);
-  }
+    protected String str(String key, String fallback) {
+        return plugin.getConfig().getString(path(key), fallback);
+    }
 
-  protected boolean b(@Nullable ConfigurationSection s, String key, boolean def) {
-    return s == null ? def : s.getBoolean(key, def);
-  }
+    protected EffectManager fx() {
+        return plugin.getEffectManager();
+    }
+
+    /** Plays the sound configured as {@code key}, {@code key-volume} and {@code key-pitch}. */
+    protected void sound(String key, String fallback, Location at) {
+        fx().playSound(at, str(key, fallback), (float) num(key + "-volume", 1), (float) num(key + "-pitch", 1));
+    }
+
+    /** Where the caster is looking, or the far end of the range if that is open air. */
+    protected Location aim(Player caster, double range) {
+        Location eye = caster.getEyeLocation();
+        Vector direction = eye.getDirection();
+        RayTraceResult hit = caster.getWorld().rayTrace(eye, direction, Math.max(1, range),
+                FluidCollisionMode.NEVER, true, 0.3, entity -> Targets.isValidSkillTarget(plugin, entity, caster));
+        if (hit == null) return eye.clone().add(direction.clone().multiply(Math.max(1, range)));
+        if (hit.getHitEntity() != null) return hit.getHitEntity().getLocation();
+        Vector point = hit.getHitPosition();
+        if (hit.getHitBlockFace() != null) point.add(hit.getHitBlockFace().getDirection().multiply(0.2));
+        return point.toLocation(caster.getWorld());
+    }
 }

@@ -5,8 +5,8 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>ranzplugins</groupId>
   <artifactId>FantasyElements</artifactId>
-  <!-- Revision v3.1 -->
-  <version>1.2.1</version>
+  <!-- Revision v3.0 -->
+  <version>1.2.0</version>
   <packaging>jar</packaging>
 
   <properties>
@@ -14,7 +14,7 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <paper.version>1.21-R0.1-SNAPSHOT</paper.version>
     <xseries.version>14.0.0</xseries.version>
-    <packetevents.version>2.15.1</packetevents.version>
+    <packetevents.version>2.7.0</packetevents.version>
   </properties>
 
   <repositories>
@@ -23,16 +23,8 @@
       <url>https://repo.papermc.io/repository/maven-public/</url>
     </repository>
     <repository>
-      <id>jitpack</id>
-      <url>https://jitpack.io</url>
-    </repository>
-    <repository>
-      <id>codemc-snapshots</id>
-      <url>https://repo.codemc.io/repository/maven-public/</url>
-    </repository>
-    <repository>
-      <id>packetevents-repo</id>
-      <url>https://repo.codemc.io/repository/maven-public/</url>
+      <id>codemc</id>
+      <url>https://repo.codemc.io/repository/maven-releases/</url>
     </repository>
   </repositories>
 
@@ -49,8 +41,7 @@
       <version>${xseries.version}</version>
       <scope>compile</scope>
     </dependency>
-    <!-- PacketEvents: compileOnly so the jar loads even if PE is absent.
-         At runtime the plugin gracefully degrades when PE is missing. -->
+    <!-- Provided scope (Maven's compileOnly): never shaded, and optional at runtime. -->
     <dependency>
       <groupId>com.github.retrooper</groupId>
       <artifactId>packetevents-spigot</artifactId>

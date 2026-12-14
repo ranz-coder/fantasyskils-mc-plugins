@@ -46,7 +46,7 @@ public final class DurationParser {
    */
   public static long parseSeconds(String input) throws DurationParseException {
     if (input == null) throw new DurationParseException("Duration cannot be null.");
-    String trimmed = input.trim().replaceAll("\\s+", "");
+    String trimmed = input.trim();
     if (trimmed.isEmpty()) throw new DurationParseException("Duration cannot be empty.");
 
     Map<Character, Long> parts = new LinkedHashMap<>();
@@ -55,54 +55,50 @@ public final class DurationParser {
     boolean foundAny = false;
     while (matcher.find()) {
       if (matcher.start() != lastEnd) {
+        // There was an unmatched character between this match and the previous one
         throw new DurationParseException("Invalid character in duration near position " + lastEnd
             + ": '" + trimmed.substring(lastEnd, matcher.start()) + "'");
       }
       lastEnd = matcher.end();
-      long value;
+      long val;
       try {
-        value = Long.parseLong(matcher.group(1));
-      } catch (NumberFormatException ex) {
+        val = Long.parseLong(matcher.group(1));
+      } catch (NumberFormatException e) {
         throw new DurationParseException("Number too large in duration: " + matcher.group(1));
       }
-      String unitText = matcher.group(2);
-      char unit = (unitText == null || unitText.isEmpty()) ? 's' : Character.toLowerCase(unitText.charAt(0));
-      Long previous = parts.get(unit);
-      if (previous != null) {
-        try {
-          parts.put(unit, Math.addExact(previous, value));
-        } catch (ArithmeticException ex) {
-          throw new DurationParseException("Duration segment is too large: " + matcher.group(1));
-        }
+      // Bounding each segment also rules out overflow in the unit multiplication below.
+      if (val > MAX_SECONDS) throw new DurationParseException("Duration too large (max 1 year): '" + input + "'.");
+      String unitStr = matcher.group(2);
+      char unit = (unitStr == null || unitStr.isEmpty()) ? 's' : Character.toLowerCase(unitStr.charAt(0));
+      Long prev = parts.get(unit);
+      if (prev != null) {
+        // Duplicate unit — accumulate (so "1m 30s" + another "10s" is fine) but warn via sum.
+        parts.put(unit, prev + val);
       } else {
-        parts.put(unit, value);
+        parts.put(unit, val);
       }
       foundAny = true;
     }
     if (!foundAny || lastEnd != trimmed.length()) {
-      throw new DurationParseException("Could not parse duration: '" + input + "'. Use formats like 30, 10s, 5m, 1h, 1d, or 1m30s.");
+      throw new DurationParseException("Could not parse duration: '" + input + "'."
+          + " Use formats like 30, 10s, 5m, 1h, 1d, or 1m30s.");
     }
 
     long total = 0;
-    try {
-      for (Map.Entry<Character, Long> entry : parts.entrySet()) {
-        long value = entry.getValue();
-        long seconds = switch (entry.getKey()) {
-          case 's' -> value;
-          case 'm' -> Math.multiplyExact(value, 60L);
-          case 'h' -> Math.multiplyExact(value, 3600L);
-          case 'd' -> Math.multiplyExact(value, 86400L);
-          default -> throw new DurationParseException("Unknown unit '" + entry.getKey() + "' in duration.");
-        };
-        total = Math.addExact(total, seconds);
-        if (total > MAX_SECONDS) {
-          throw new DurationParseException("Duration too large (max 1 year): '" + input + "'.");
-        }
+    for (Map.Entry<Character, Long> e : parts.entrySet()) {
+      long v = e.getValue();
+      switch (e.getKey()) {
+        case 's' -> total += v;
+        case 'm' -> total += v * 60L;
+        case 'h' -> total += v * 3600L;
+        case 'd' -> total += v * 86400L;
+        default -> throw new DurationParseException("Unknown unit '" + e.getKey() + "' in duration.");
       }
-    } catch (ArithmeticException ex) {
-      throw new DurationParseException("Duration too large (max 1 year): '" + input + "'.");
     }
     if (total <= 0) throw new DurationParseException("Duration must be greater than zero: '" + input + "'.");
+    if (total > MAX_SECONDS) {
+      throw new DurationParseException("Duration too large (max 1 year): '" + input + "'.");
+    }
     return total;
   }
 
@@ -145,9 +141,9 @@ public final class DurationParser {
       return sb.toString();
     }
     if (hours > 0) {
-      return String.format("%02d:%02d:%02d", hours, minutes, seconds);
+      return String.format(java.util.Locale.ROOT, "%02d:%02d:%02d", hours, minutes, seconds);
     }
-    return String.format("%02d:%02d", minutes, seconds);
+    return String.format(java.util.Locale.ROOT, "%02d:%02d", minutes, seconds);
   }
 
   /** Friendly error helper: returns a human-readable description of supported formats. */
@@ -167,8 +163,7 @@ public final class DurationParser {
    */
   public static String formatCooldown(long millis) {
     if (millis < 0) millis = 0;
-    long totalSeconds = millis / 1000L;
-    if (millis % 1000L >= 500L && totalSeconds < Long.MAX_VALUE) totalSeconds++;
+    long totalSeconds = (millis + 500) / 1000L; // round to nearest second for big formats
     long days = totalSeconds / 86400L;
     long remAfterDays = totalSeconds - days * 86400L;
     long hours = remAfterDays / 3600L;
@@ -185,13 +180,13 @@ public final class DurationParser {
       return sb.toString();
     }
     if (hours > 0) {
-      return String.format("%02d:%02d:%02d", hours, minutes, seconds);
+      return String.format(java.util.Locale.ROOT, "%02d:%02d:%02d", hours, minutes, seconds);
     }
     if (minutes > 0) {
-      return String.format("%02d:%02d", minutes, seconds);
+      return String.format(java.util.Locale.ROOT, "%02d:%02d", minutes, seconds);
     }
     // Under a minute: show one decimal second.
     double secsDecimal = millis / 1000.0;
-    return String.format("%.1fs", secsDecimal);
+    return String.format(java.util.Locale.ROOT, "%.1fs", secsDecimal);
   }
 }

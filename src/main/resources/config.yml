@@ -1,5 +1,3 @@
-debug-effects: false
-
 # ============================================================
 # FantasyElements configuration
 # All sounds/particles/effects/durations are configurable.
@@ -8,8 +6,6 @@ debug-effects: false
 settings:
   # Auto-delivery every N ticks (default 1200 = 60s)
   delivery-interval-ticks: 1200
-  # Auto-stop delivery when player has all 6 skill items
-  delivery-stop-on-full: true
   # Broadcast speedrunner elimination titles
   broadcast-elimination: true
   # Log every effect (sound/particle/potion) trigger to console when true
@@ -64,6 +60,7 @@ skills:
     freeze-particle: SNOWFLAKE
     freeze-particle-count: 30
     cooldown-seconds: 25
+    damage: 0.5            # 0 also skips the protection-plugin check
     post-slow:
       potion: SLOWNESS
       duration-ticks: 100
@@ -73,6 +70,8 @@ skills:
   bomb:
     enabled: true
     fuse-ticks: 40
+    range: 20
+    explosion-power: 2.5   # only used when destroy-blocks is true
     radius: 6.0
     damage: 12.0
     knockback: 1.5
@@ -91,11 +90,12 @@ skills:
   wind:
     enabled: true
     radius: 8.0
+    damage: 1.0
     target-knockback: 1.6
     target-upward: 1.0
     self-boost: 1.2
     self-upward: 0.8
-    sound: ITEM_WIND_CHARGE_THROW
+    sound: ENTITY_WIND_CHARGE_WIND_BURST
     sound-volume: 1.2
     sound-pitch: 1.0
     particle: CLOUD
@@ -105,13 +105,15 @@ skills:
     enabled: true
     radius: 7.0
     duration-ticks: 120
+    range: 16
     pull-strength: 0.2
     dot-damage: 1.0
     dot-interval-ticks: 20
     sound: BLOCK_SAND_PLACE
     sound-volume: 1.0
     sound-pitch: 0.8
-    particle: SAND
+    particle: FALLING_DUST
+    particle-block: SAND
     particle-count: 30
     slowness:
       potion: SLOWNESS
@@ -125,7 +127,7 @@ skills:
   water:
     enabled: true
     range: 16.0
-    radius: 4.0
+    radius: 2.0            # half-width of the wave (max 4)
     damage: 8.0
     knockback: 2.0
     slowness-ticks: 60
@@ -142,6 +144,7 @@ skills:
     duration-ticks: 300
     mob-forms: [SHEEP, PIG, CREEPER, ZOMBIE]
     block-forms: [OAK_LOG, STONE, HAY_BLOCK, CRAFTING_TABLE]
+    item-forms: [DIAMOND, IRON_INGOT, GOLDEN_APPLE, ENDER_PEARL]
     start-sound: BLOCK_PORTAL_TRIGGER
     start-sound-volume: 1.0
     start-sound-pitch: 1.0
@@ -156,6 +159,7 @@ skills:
     cloud-particle-count: 20
 
 game:
+  hold-players-during-countdown: true
   countdown-tick-sound: BLOCK_NOTE_BLOCK_HARP
   countdown-tick-volume-base: 0.4
   countdown-tick-pitch-base: 0.8
@@ -163,7 +167,7 @@ game:
   go-sound-volume: 1.5
   go-sound-pitch: 2.0
   tension-sound: BLOCK_NOTE_BLOCK_PLING
-  tension-volume-base: 0.5
+  tension-volume-base: 0.2
   tension-pitch-base: 0.6
   # Eerie elimination audio (layered)
   elimination-sounds:
@@ -171,7 +175,7 @@ game:
     - { sound: AMBIENT_CAVE, volume: 1.0, pitch: 0.5 }
     - { sound: ENTITY_WITHER_SPAWN, volume: 0.8, pitch: 0.7 }
   elimination-particle: SOUL
-  elimination-particle-2: SMOKE_NORMAL
+  elimination-particle-2: SMOKE
   elimination-particle-count: 60
   elimination-particle-count-2: 40
   hunter-win-sound: ENTITY_ENDER_DRAGON_GROWL

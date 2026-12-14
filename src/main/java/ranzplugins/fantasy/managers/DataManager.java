@@ -1,85 +1,71 @@
 package ranzplugins.fantasy.managers;
 
-import ranzplugins.fantasy.Main;
-import org.bukkit.configuration.file.YamlConfiguration;
-import org.bukkit.entity.Player;
-
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import org.bukkit.configuration.InvalidConfigurationException;
+import org.bukkit.configuration.file.YamlConfiguration;
+import ranzplugins.fantasy.Main;
 
-/**
- * Persists per-player data: ability flag, eliminated flag.
- */
-public class DataManager {
+/** players.yml: ability flags, assigned roles and players still owed a match-end reset. */
+public final class DataManager {
+    private final Main plugin;
+    private final File file;
+    private final YamlConfiguration yaml = new YamlConfiguration();
+    private boolean writable = true;
 
-  private final Main plugin;
-  private final File file;
-  private YamlConfiguration yaml;
-  private final ConcurrentHashMap<UUID, Boolean> abilities = new ConcurrentHashMap<>();
-  private final ConcurrentHashMap<UUID, Boolean> eliminated = new ConcurrentHashMap<>();
-
-  public DataManager(Main plugin) {
-    this.plugin = plugin;
-    this.file = new File(plugin.getDataFolder(), "players.yml");
-    if (!file.exists()) {
-      try {
-        plugin.getDataFolder().mkdirs();
-        file.createNewFile();
-      } catch (IOException e) {
-        plugin.getLogger().warning("Could not create players.yml: " + e.getMessage());
-      }
-    }
-    this.yaml = YamlConfiguration.loadConfiguration(file);
-    loadAll();
-  }
-
-  private void loadAll() {
-    if (yaml.isConfigurationSection("abilities")) {
-      for (String key : yaml.getConfigurationSection("abilities").getKeys(false)) {
+    public DataManager(Main plugin) {
+        this.plugin = plugin;
+        this.file = new File(plugin.getDataFolder(), "players.yml");
+        if (!file.exists()) return;
         try {
-          UUID id = UUID.fromString(key);
-          abilities.put(id, yaml.getBoolean("abilities." + key));
-        } catch (IllegalArgumentException ignored) {}
-      }
+            yaml.load(file);
+        } catch (IOException | InvalidConfigurationException e) {
+            writable = false; // never overwrite a file we could not read
+            plugin.getLogger().severe("Cannot read players.yml, changes will not be saved: " + e.getMessage());
+        }
     }
-  }
 
-  public boolean isAbilitiesEnabled(Player p) {
-    return p != null && abilities.getOrDefault(p.getUniqueId(), false);
-  }
-
-  public void setAbilitiesEnabled(Player p, boolean enabled) {
-    if (p == null) return;
-    abilities.put(p.getUniqueId(), enabled);
-    yaml.set("abilities." + p.getUniqueId(), enabled);
-    saveAll();
-  }
-
-  public boolean isEliminated(Player p) {
-    return p != null && eliminated.getOrDefault(p.getUniqueId(), false);
-  }
-
-  public void setEliminated(Player p, boolean elim) {
-    if (p == null) return;
-    eliminated.put(p.getUniqueId(), elim);
-  }
-
-  public void clearPlayer(UUID id) {
-    abilities.remove(id);
-    eliminated.remove(id);
-    yaml.set("abilities." + id, null);
-    saveAll();
-  }
-
-  public void saveAll() {
-    try {
-      yaml.save(file);
-    } catch (IOException e) {
-      plugin.getLogger().warning("Failed to save players.yml: " + e.getMessage());
+    private void save() {
+        if (!writable) return;
+        try {
+            yaml.save(file);
+        } catch (IOException e) {
+            plugin.getLogger().severe("Cannot save players.yml: " + e.getMessage());
+        }
     }
-  }
 
+    public boolean isAbilitiesEnabled(UUID id) {
+        return yaml.getBoolean("abilities." + id, false);
+    }
 
+    public void setAbilitiesEnabled(UUID id, boolean value) {
+        yaml.set("abilities." + id, value);
+        save();
+    }
+
+    public String role(UUID id) {
+        return yaml.getString("roles." + id);
+    }
+
+    public void setRole(UUID id, String role) {
+        yaml.set("roles." + id, role);
+        save();
+    }
+
+    public boolean isResetPending(UUID id) {
+        return yaml.getStringList("pending-reset").contains(id.toString());
+    }
+
+    public void setResetPending(UUID id, boolean pending) {
+        List<String> list = new ArrayList<>(yaml.getStringList("pending-reset"));
+        boolean changed = pending
+                ? !list.contains(id.toString()) && list.add(id.toString())
+                : list.remove(id.toString());
+        if (!changed) return;
+        yaml.set("pending-reset", list);
+        save();
+    }
 }

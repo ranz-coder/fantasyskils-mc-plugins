@@ -1,61 +1,51 @@
 package ranzplugins.fantasy.skills;
 
-import ranzplugins.fantasy.Main;
-import ranzplugins.fantasy.utils.Targets;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.UUID;
 import org.bukkit.Location;
-import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.util.Vector;
+import ranzplugins.fantasy.Main;
+import ranzplugins.fantasy.utils.Targets;
 
-public class WaterSkill extends Skill {
-
-  public WaterSkill(Main plugin) {
-    super(plugin, SkillType.WATER);
-  }
-
-  @Override
-  public void cast(Player caster) {
-    if (!canCast(caster)) return;
-    ConfigurationSection s = cfg();
-    double range = d(s, "range", 16.0);
-    double radius = d(s, "radius", 4.0);
-    double damage = d(s, "damage", 8.0);
-    double knockback = d(s, "knockback", 2.0);
-    int slowTicks = i(s, "slowness-ticks", 60);
-    int slowAmp = i(s, "slowness-amplifier", 1);
-    String sound = str(s, "sound", "ITEM_TRIDENT_THROW");
-    float vol = f(s, "sound-volume", 1.2f);
-    float pitch = f(s, "sound-pitch", 1.5f);
-    String particle = str(s, "particle", "SPLASH");
-    int pCount = i(s, "particle-count", 40);
-
-    applyCooldown(caster);
-    Location start = caster.getEyeLocation();
-    if (start == null || start.getWorld() == null) return;
-    Vector dir = start.getDirection().normalize();
-    plugin.getEffectManager().playSound(start, sound, vol, pitch);
-
-    int steps = (int) Math.max(1, range);
-    int affected = 0;
-    boolean hit = false;
-    for (int i = 1; i <= steps; i++) {
-      Location point = start.clone().add(dir.clone().multiply(i));
-      plugin.getEffectManager().spawnParticle(point, particle, pCount / steps, 0.3, 0.3, 0.3, 0.05);
-      for (LivingEntity target : Targets.safeLivingNear(plugin, point, radius)) {
-        if (!Targets.isValidSkillTarget(plugin, target, caster)) continue;
-        try { target.damage(damage, caster); } catch (Throwable ignored) {}
-        Vector away = target.getLocation().toVector().subtract(start.toVector());
-        if (away.lengthSquared() < 1e-4) away = dir.clone();
-        away = away.normalize().multiply(knockback);
-        away.setY(0.3);
-        try { target.setVelocity(away); } catch (Throwable ignored) {}
-        plugin.getEffectManager().applyPotion(target, "SLOWNESS", slowTicks, slowAmp, true, false);
-        affected++;
-        hit = true;
-      }
-      if (hit) break;
+public final class WaterSkill extends Skill {
+    public WaterSkill(Main plugin) {
+        super(plugin, SkillType.WATER);
     }
-    plugin.getEffectManager().sendActionBar(caster, "§9Water wave hit §e" + affected + "§9 target(s).");
-  }
+
+    @Override
+    public void cast(Player caster) {
+        double range = num("range", 16);
+        double width = Math.min(num("radius", 2), 4);
+        String particle = str("particle", "SPLASH");
+        Location start = caster.getEyeLocation().subtract(0, 0.3, 0);
+        Vector direction = start.getDirection().normalize();
+        Set<UUID> hit = new HashSet<>();
+
+        sound("sound", "ITEM_TRIDENT_THROW", start);
+        plugin.getTaskManager().timer(caster.getUniqueId(), 1, elapsed -> {
+            // One block per tick in half steps, so walls and targets are not skipped.
+            for (double travelled = elapsed + 0.5; travelled <= elapsed + 1; travelled += 0.5) {
+                if (travelled > range) return false;
+                Location point = start.clone().add(direction.clone().multiply(travelled));
+                if (!point.getBlock().isPassable()) return false;
+                fx().spawnParticle(point, particle, Math.max(2, whole("particle-count", 40) / 4), 0.4, 0.1);
+                fx().spawnParticle(point, "BUBBLE_POP", 4, 0.35, 0.02);
+                for (LivingEntity target : Targets.around(plugin, caster, point, width)) {
+                    if (hit.add(target.getUniqueId())) strike(caster, target, direction);
+                }
+            }
+            return true;
+        });
+        plugin.getActionBarManager().notice(caster, "&9Water wave released!");
+    }
+
+    private void strike(Player caster, LivingEntity target, Vector direction) {
+        if (!plugin.getCombat().hit(caster, target, num("damage", 8))) return;
+        fx().applyPotion(target, "SLOWNESS", whole("slowness-ticks", 60), whole("slowness-amplifier", 1), true, false);
+        fx().playSound(target.getLocation(), "ENTITY_PLAYER_SPLASH_HIGH_SPEED", 0.8f, 1f);
+        plugin.getCombat().push(target, Targets.flat(direction).multiply(num("knockback", 2)).setY(0.3));
+    }
 }

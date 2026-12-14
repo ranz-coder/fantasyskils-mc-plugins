@@ -1,98 +1,58 @@
 package ranzplugins.fantasy.skills;
 
-import ranzplugins.fantasy.Main;
-import ranzplugins.fantasy.utils.Targets;
 import org.bukkit.Location;
-import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
-import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.Vector;
+import ranzplugins.fantasy.Main;
+import ranzplugins.fantasy.utils.Targets;
 
-public class SandSkill extends Skill {
+public final class SandSkill extends Skill {
+    public SandSkill(Main plugin) {
+        super(plugin, SkillType.SAND);
+    }
 
-  public SandSkill(Main plugin) {
-    super(plugin, SkillType.SAND);
-  }
+    @Override
+    public void cast(Player caster) {
+        Location center = aim(caster, num("range", 16));
+        double radius = num("radius", 7);
+        int duration = whole("duration-ticks", 120);
+        int interval = Math.max(2, whole("dot-interval-ticks", 20) / 2 * 2);
+        String particle = str("particle", "FALLING_DUST");
+        String block = str("particle-block", "SAND");
+        int count = Math.max(1, whole("particle-count", 30) / 10);
 
-  @Override
-  public void cast(Player caster) {
-    if (!canCast(caster)) return;
-    ConfigurationSection s = cfg();
-    double radius = d(s, "radius", 7.0);
-    int durationTicks = i(s, "duration-ticks", 120);
-    double pull = d(s, "pull-strength", 0.2);
-    double dot = d(s, "dot-damage", 1.0);
-    int dotInterval = i(s, "dot-interval-ticks", 20);
+        sound("sound", "BLOCK_SAND_PLACE", center);
+        fx().ring(center, radius, particle, whole("particle-count", 30), block);
+        plugin.getTaskManager().timer(caster.getUniqueId(), 2, elapsed -> {
+            if (elapsed >= duration) return false;
+            for (int arm = 0; arm < 3; arm++) {
+                for (int level = 0; level < 6; level++) {
+                    double angle = elapsed * 0.2 + arm * Math.PI * 2 / 3 + level * 0.45;
+                    double distance = radius * (0.35 + 0.65 * level / 5);
+                    fx().spawnParticle(center.clone().add(Math.cos(angle) * distance, 0.3 + level * 0.45,
+                            Math.sin(angle) * distance), particle, count, 0.15, 0, block);
+                }
+            }
+            if (elapsed % interval == 0) affect(caster, center, radius);
+            return true;
+        });
+        plugin.getActionBarManager().notice(caster, "&eSandstorm unleashed!");
+    }
 
-    String sound = str(s, "sound", "BLOCK_SAND_PLACE");
-    float vol = f(s, "sound-volume", 1.0f);
-    float pitch = f(s, "sound-pitch", 0.8f);
-    String particle = str(s, "particle", "SAND");
-    int pCount = i(s, "particle-count", 30);
-
-    ConfigurationSection slow = s == null ? null : s.getConfigurationSection("slowness");
-    String slowPotion = slow != null ? slow.getString("potion", "SLOWNESS") : "SLOWNESS";
-    int slowDur = slow != null ? slow.getInt("duration-ticks", 120) : 120;
-    int slowAmp = slow != null ? slow.getInt("amplifier", 2) : 2;
-
-    ConfigurationSection blind = s == null ? null : s.getConfigurationSection("blindness");
-    String blindPotion = blind != null ? blind.getString("potion", "BLINDNESS") : "BLINDNESS";
-    int blindDur = blind != null ? blind.getInt("duration-ticks", 60) : 60;
-    int blindAmp = blind != null ? blind.getInt("amplifier", 0) : 0;
-
-    applyCooldown(caster);
-    Location center = caster.getLocation().clone().add(caster.getLocation().getDirection().multiply(3));
-    center.setY(caster.getLocation().getY());
-    plugin.getEffectManager().playSound(center, sound, vol, pitch);
-    plugin.getEffectManager().ring(center, radius, particle, pCount);
-
-    final int ticksTotal = durationTicks;
-    final int ticksPerDot = Math.max(1, dotInterval);
-    final double radiusF = radius;
-    final double pullF = pull;
-    final double dotF = dot;
-    final String particleF = particle;
-    final int pCountF = pCount;
-    final String slowPotionF = slowPotion;
-    final int slowDurF = slowDur;
-    final int slowAmpF = slowAmp;
-    final String blindPotionF = blindPotion;
-    final int blindDurF = blindDur;
-    final int blindAmpF = blindAmp;
-    BukkitTask task = plugin.getServer().getScheduler().runTaskTimer(plugin, new Runnable() {
-      int elapsed = 0;
-
-      @Override
-      public void run() {
-        if (elapsed >= ticksTotal) return;
-        try {
-          plugin.getEffectManager().ring(center, radiusF * 0.6, particleF, pCountF / 4);
-        } catch (Throwable ignored) {}
-        for (LivingEntity target : Targets.safeLivingNear(plugin, center, radiusF)) {
-          if (!Targets.isValidSkillTarget(plugin, target, caster)) continue;
-          Vector dir = center.toVector().subtract(target.getLocation().toVector());
-          if (dir.lengthSquared() > 1e-4) {
-            dir = dir.normalize().multiply(pullF);
-            try { target.setVelocity(dir); } catch (Throwable ignored) {}
-          }
-          plugin.getEffectManager().applyPotion(target, slowPotionF, slowDurF, slowAmpF, true, false);
-          plugin.getEffectManager().applyPotion(target, blindPotionF, blindDurF, blindAmpF, true, false);
-          if (elapsed % ticksPerDot == 0) {
-            try { target.damage(dotF); } catch (Throwable ignored) {}
-          }
+    private void affect(Player caster, Location center, double radius) {
+        for (LivingEntity target : Targets.around(plugin, caster, center, radius)) {
+            Vector before = target.getVelocity();
+            if (!plugin.getCombat().hit(caster, target, num("dot-damage", 1))) continue;
+            potion(target, "slowness", "SLOWNESS");
+            potion(target, "blindness", "BLINDNESS");
+            Vector pull = Targets.flat(center.toVector().subtract(target.getLocation().toVector()));
+            plugin.getCombat().push(target, before.add(pull.multiply(num("pull-strength", 0.2))));
         }
-        elapsed += ticksPerDot;
-      }
-    }, 0L, ticksPerDot);
-    plugin.getTaskManager().registerPlayerMatchTask(caster, task);
+    }
 
-    BukkitTask cancelTask = plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
-      try { task.cancel(); } catch (IllegalStateException ignored) {}
-      plugin.getTaskManager().cancel(task);
-    }, durationTicks + 1L);
-    plugin.getTaskManager().registerPlayerMatchTask(caster, cancelTask);
-
-    plugin.getEffectManager().sendActionBar(caster, "§eSandstorm unleashed!");
-  }
+    private void potion(LivingEntity target, String section, String fallback) {
+        fx().applyPotion(target, str(section + ".potion", fallback), whole(section + ".duration-ticks", 40),
+                whole(section + ".amplifier", 0), true, false);
+    }
 }

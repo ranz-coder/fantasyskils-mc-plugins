@@ -1,109 +1,56 @@
 package ranzplugins.fantasy.managers;
 
-import ranzplugins.fantasy.Main;
 import com.cryptomorin.xseries.XMaterial;
-import org.bukkit.Color;
-import org.bukkit.Material;
+import java.util.Map;
 import org.bukkit.configuration.ConfigurationSection;
-import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
-import org.bukkit.inventory.meta.LeatherArmorMeta;
+import ranzplugins.fantasy.Main;
 
-import java.util.ArrayList;
-import java.util.List;
+public final class KitManager {
+    private final Main plugin;
 
-public class KitManager {
-
-  private final Main plugin;
-
-  public KitManager(Main plugin) {
-    this.plugin = plugin;
-  }
-
-  public void reloadConfigs() {
-    // kits loaded fresh from config each call
-  }
-
-  public void clearKit(Player p) {
-    PlayerInventory inv = p.getInventory();
-    inv.clear();
-    inv.setHelmet(null);
-    inv.setChestplate(null);
-    inv.setLeggings(null);
-    inv.setBoots(null);
-  }
-
-  public void applyKit(Player p, RoleManager.Role role) {
-    if (role == RoleManager.Role.NONE) {
-      clearKit(p);
-      return;
-    }
-    clearKit(p);
-    String path = "kits." + (role == RoleManager.Role.HUNTER ? "hunter" : "speedrunner");
-    ConfigurationSection kit = plugin.cfg().getConfigurationSection(path);
-    if (kit == null) return;
-
-    // Armor
-    ConfigurationSection armor = kit.getConfigurationSection("armor");
-    if (armor != null) {
-      setArmor(p, EquipmentSlot.HEAD, armor.getString("helmet"));
-      setArmor(p, EquipmentSlot.CHEST, armor.getString("chestplate"));
-      setArmor(p, EquipmentSlot.LEGS, armor.getString("leggings"));
-      setArmor(p, EquipmentSlot.FEET, armor.getString("boots"));
+    public KitManager(Main plugin) {
+        this.plugin = plugin;
     }
 
-    // Items
-    List<?> items = kit.getList("items");
-    if (items != null) {
-      for (Object o : items) {
-        if (o instanceof java.util.Map<?, ?> m) {
-          String matStr = String.valueOf(m.get("material"));
-          int amount = m.get("amount") instanceof Number n ? n.intValue() : 1;
-          XMaterial xm = XMaterial.matchXMaterial(matStr).orElse(null);
-          if (xm == null) continue;
-          ItemStack stack = xm.parseItem();
-          if (stack == null) continue;
-          stack.setAmount(Math.max(1, amount));
-          // Color leather armor if it is dyable
-          if (role == RoleManager.Role.SPEEDRUNNER && stack.getType().name().startsWith("LEATHER_")) {
-            if (stack.getItemMeta() instanceof LeatherArmorMeta lam) {
-              lam.setColor(Color.fromRGB(0x55, 0xFF, 0x55));
-              stack.setItemMeta(lam);
-            }
-          }
-          giveOrDrop(p, stack);
+    /** Empties main slots, armor, off hand, cursor and crafting grid. */
+    public void clearKit(Player player) {
+        player.closeInventory(); // returns cursor and grid items first, so they are cleared too
+        player.setItemOnCursor(null);
+        player.getInventory().clear();
+        player.getInventory().setArmorContents(new ItemStack[4]);
+        player.getInventory().setItemInOffHand(null);
+    }
+
+    public void applyKit(Player player, RoleManager.Role role) {
+        clearKit(player);
+        if (role == RoleManager.Role.NONE) return;
+        ConfigurationSection kit = plugin.getConfig().getConfigurationSection(
+                "kits." + (role == RoleManager.Role.HUNTER ? "hunter" : "speedrunner"));
+        if (kit == null) return;
+        PlayerInventory inventory = player.getInventory();
+        inventory.setHelmet(item(kit.getString("armor.helmet"), 1));
+        inventory.setChestplate(item(kit.getString("armor.chestplate"), 1));
+        inventory.setLeggings(item(kit.getString("armor.leggings"), 1));
+        inventory.setBoots(item(kit.getString("armor.boots"), 1));
+        for (Map<?, ?> entry : kit.getMapList("items")) {
+            int amount = entry.get("amount") instanceof Number number ? number.intValue() : 1;
+            ItemStack stack = item(String.valueOf(entry.get("material")), amount);
+            if (stack != null) inventory.addItem(stack);
         }
-      }
     }
-    p.updateInventory();
-  }
 
-  private void setArmor(Player p, EquipmentSlot slot, String matStr) {
-    if (matStr == null) return;
-    XMaterial xm = XMaterial.matchXMaterial(matStr).orElse(null);
-    if (xm == null) return;
-    ItemStack stack = xm.parseItem();
-    if (stack == null) return;
-    PlayerInventory inv = p.getInventory();
-    switch (slot) {
-      case HEAD -> inv.setHelmet(stack);
-      case CHEST -> inv.setChestplate(stack);
-      case LEGS -> inv.setLeggings(stack);
-      case FEET -> inv.setBoots(stack);
-      default -> {}
+    private ItemStack item(String name, int amount) {
+        if (name == null) return null;
+        XMaterial material = XMaterial.matchXMaterial(name).orElse(null);
+        ItemStack stack = material == null ? null : material.parseItem();
+        if (stack == null) {
+            plugin.getLogger().warning("Unknown kit material: " + name);
+            return null;
+        }
+        stack.setAmount(Math.max(1, Math.min(amount, stack.getMaxStackSize())));
+        return stack;
     }
-  }
-
-  private void giveOrDrop(Player p, ItemStack stack) {
-    PlayerInventory inv = p.getInventory();
-    int firstEmpty = inv.firstEmpty();
-    if (firstEmpty >= 0) {
-      inv.setItem(firstEmpty, stack);
-    } else {
-      p.getWorld().dropItemNaturally(p.getLocation(), stack);
-    }
-  }
 }

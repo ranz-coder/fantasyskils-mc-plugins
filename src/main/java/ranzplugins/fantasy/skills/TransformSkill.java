@@ -1,127 +1,97 @@
 package ranzplugins.fantasy.skills;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.bukkit.FluidCollisionMode;
+import org.bukkit.Location;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.Item;
+import org.bukkit.entity.Mob;
+import org.bukkit.entity.Player;
+import org.bukkit.util.RayTraceResult;
 import ranzplugins.fantasy.Main;
 import ranzplugins.fantasy.managers.TransformManager;
-import org.bukkit.Location;
-import org.bukkit.configuration.ConfigurationSection;
-import org.bukkit.entity.Player;
+import ranzplugins.fantasy.managers.TransformManager.Form;
+import ranzplugins.fantasy.managers.TransformManager.FormKind;
 
-public class TransformSkill extends Skill {
+/**
+ * Copies whatever the caster looks at (mob, dropped item or block). Looking at nothing uses the
+ * last form, which sneak + right-click cycles through.
+ */
+public final class TransformSkill extends Skill {
+    private final Map<UUID, Form> selected = new HashMap<>();
+    private final Map<UUID, Integer> cycle = new HashMap<>();
 
-  public TransformSkill(Main plugin) {
-    super(plugin, SkillType.TRANSFORM);
-  }
-
-  @Override
-  public void cast(Player caster) {
-    if (!canCast(caster)) return;
-    ConfigurationSection s = cfg();
-    int durationTicks = Math.max(1, Math.min(12000, i(s, "duration-ticks", 300)));
-
-    String startSound = str(s, "start-sound", "BLOCK_PORTAL_TRIGGER");
-    float startVol = f(s, "start-sound-volume", 1.0f);
-    float startPitch = f(s, "start-sound-pitch", 1.0f);
-    String endSound = str(s, "end-sound", "BLOCK_PORTAL_TRAVEL");
-    float endVol = f(s, "end-sound-volume", 0.8f);
-    float endPitch = f(s, "end-sound-pitch", 1.0f);
-
-    String helixParticle = str(s, "helix-particle", "PORTAL");
-    int helixCount = i(s, "helix-particle-count", 60);
-    String enchantParticle = str(s, "enchant-particle", "ENCHANT");
-    int enchantCount = i(s, "enchant-particle-count", 40);
-    String cloudParticle = str(s, "cloud-particle", "CLOUD");
-    int cloudCount = i(s, "cloud-particle-count", 20);
-
-    applyCooldown(caster);
-
-    // Toggle: if already transformed, end and return.
-    if (plugin.getTransformManager().isTransformed(caster)) {
-      endTransformEffects(caster, endSound, endVol, endPitch, helixParticle, helixCount, enchantParticle, enchantCount, cloudParticle, cloudCount);
-      plugin.getTransformManager().endTransform(caster);
-      plugin.getEffectManager().sendActionBar(caster, "§dReverted to normal form.");
-      return;
+    public TransformSkill(Main plugin) {
+        super(plugin, SkillType.TRANSFORM);
     }
 
-    // Determine form: prefer a captured target if one was set via right-click.
-    TransformManager.FormKind kind = plugin.getTransformManager().getCapturedKind(caster);
-    String formId = plugin.getTransformManager().getCapturedForm(caster);
-    if (kind == null || formId == null) {
-      kind = pickKind(caster);
-      formId = kind == TransformManager.FormKind.MOB
-          ? plugin.getTransformManager().currentMobForm(caster)
-          : plugin.getTransformManager().currentBlockForm(caster);
+    public void cycleForm(Player player) {
+        List<Form> forms = fallbackForms();
+        int index = (cycle.getOrDefault(player.getUniqueId(), -1) + 1) % forms.size();
+        cycle.put(player.getUniqueId(), index);
+        Form form = forms.get(index);
+        selected.put(player.getUniqueId(), form);
+        plugin.getActionBarManager().notice(player, "&dNext form: &e" + form.id() + " &7(" + form.kind() + ")");
     }
-    plugin.getTransformManager().clearCaptured(caster);
 
-    Location loc = caster.getLocation();
-    plugin.getEffectManager().playSound(loc, startSound, startVol, startPitch);
-    plugin.getEffectManager().helix(loc, 0.8, 2.2, helixParticle, helixCount, 3);
-    plugin.getEffectManager().spawnParticle(loc.clone().add(0, 1, 0), enchantParticle, enchantCount, 0.6, 1.0, 0.6, 0.1);
-    plugin.getEffectManager().spawnParticle(loc, cloudParticle, cloudCount, 0.4, 0.4, 0.4, 0.02);
-
-    if (kind == TransformManager.FormKind.MOB) {
-      plugin.getTransformManager().startMobTransform(caster, formId, durationTicks);
-    } else if (kind == TransformManager.FormKind.BLOCK) {
-      plugin.getTransformManager().startBlockTransform(caster, formId, durationTicks);
-    } else {
-      plugin.getTransformManager().startItemTransform(caster, formId, durationTicks);
+    /** Remembers an entity the player right-clicked. */
+    public void capture(Player player, Entity entity) {
+        Form form = formOf(entity);
+        if (form != null) selected.put(player.getUniqueId(), form);
     }
-    if (!plugin.getTransformManager().isTransformed(caster)) {
-      plugin.getEffectManager().sendActionBar(caster, "§cTransform could not start; the form was unavailable.");
-      return;
-    }
-    plugin.getEffectManager().sendActionBar(caster, "§dTransformed into §e" + formId + "§d for §e" + (durationTicks / 20) + "s§d.");
 
-    final int dur = durationTicks;
-    final String endSF = endSound;
-    final float endVF = endVol;
-    final float endPF = endPitch;
-    final String helixPF = helixParticle;
-    final int helixCF = helixCount;
-    final String enchPF = enchantParticle;
-    final int enchCF = enchantCount;
-    final String cloudPF = cloudParticle;
-    final int cloudCF = cloudCount;
-    var task = plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
-      try {
-        if (caster.isOnline() && plugin.getTransformManager().isTransformed(caster)) {
-          endTransformEffects(caster, endSF, endVF, endPF, helixPF, helixCF, enchPF, enchCF, cloudPF, cloudCF);
-          plugin.getTransformManager().endTransform(caster);
-          plugin.getEffectManager().sendActionBar(caster, "§dTransform ended.");
-        } else {
-          plugin.getTransformManager().endTransform(caster);
+    private Form formOf(Entity entity) {
+        if (entity instanceof Item item) return new Form(FormKind.ITEM, item.getItemStack().getType().name());
+        if (entity instanceof Mob && TransformManager.isUsableMob(entity.getType())
+                && !entity.getScoreboardTags().contains(TransformManager.DISGUISE_TAG)) {
+            return new Form(FormKind.MOB, entity.getType().name());
         }
-      } catch (Throwable ignored) {}
-    }, Math.max(1, dur));
-    plugin.getTransformManager().registerExpiryTask(caster, task);
-  }
-
-  public void cycleForm(Player caster) {
-    TransformManager.FormKind current = pickKind(caster);
-    if (current == TransformManager.FormKind.MOB) {
-      String newForm = plugin.getTransformManager().cycleBlockForm(caster);
-      plugin.getEffectManager().sendActionBar(caster, "§dForm switched to §eBLOCK§d: §e" + newForm);
-    } else {
-      String newForm = plugin.getTransformManager().cycleMobForm(caster);
-      plugin.getEffectManager().sendActionBar(caster, "§dForm switched to §eMOB§d: §e" + newForm);
+        return null;
     }
-  }
 
-  private TransformManager.FormKind pickKind(Player p) {
-    int mobIdx = plugin.getTransformManager().formIndexMobRaw(p);
-    int blkIdx = plugin.getTransformManager().formIndexBlockRaw(p);
-    int total = mobIdx + blkIdx;
-    return (total % 2 == 0) ? TransformManager.FormKind.MOB : TransformManager.FormKind.BLOCK;
-  }
+    private Form lookedAt(Player player) {
+        Location eye = player.getEyeLocation();
+        // Dropped items cannot be right-clicked, so they are found with a ray trace.
+        RayTraceResult hit = player.getWorld().rayTrace(eye, eye.getDirection(), 5, FluidCollisionMode.NEVER,
+                true, 0.4, entity -> formOf(entity) != null);
+        if (hit == null) return null;
+        if (hit.getHitEntity() != null) return formOf(hit.getHitEntity());
+        return hit.getHitBlock() == null ? null : new Form(FormKind.BLOCK, hit.getHitBlock().getType().name());
+    }
 
-  private void endTransformEffects(Player caster, String endSound, float vol, float pitch,
-                                   String helixP, int helixC, String enchP, int enchC, String cloudP, int cloudC) {
-    try {
-      Location loc = caster.getLocation();
-      plugin.getEffectManager().playSound(loc, endSound, vol, pitch);
-      plugin.getEffectManager().helix(loc, 0.8, 2.2, helixP, helixC, 3);
-      plugin.getEffectManager().spawnParticle(loc.clone().add(0, 1, 0), enchP, enchC, 0.6, 1.0, 0.6, 0.1);
-      plugin.getEffectManager().spawnParticle(loc, cloudP, cloudC, 0.4, 0.4, 0.4, 0.02);
-    } catch (Throwable ignored) {}
-  }
+    private List<Form> fallbackForms() {
+        List<Form> forms = new ArrayList<>();
+        add(forms, FormKind.MOB, "mob-forms");
+        add(forms, FormKind.BLOCK, "block-forms");
+        add(forms, FormKind.ITEM, "item-forms");
+        if (forms.isEmpty()) forms.add(new Form(FormKind.MOB, "SHEEP"));
+        return forms;
+    }
+
+    private void add(List<Form> forms, FormKind kind, String key) {
+        plugin.getConfig().getStringList("skills.transform." + key)
+                .forEach(id -> forms.add(new Form(kind, id)));
+    }
+
+    @Override
+    public void cast(Player caster) {
+        Form form = lookedAt(caster);
+        if (form == null) form = selected.getOrDefault(caster.getUniqueId(), fallbackForms().get(0));
+        selected.put(caster.getUniqueId(), form);
+        int duration = Math.max(20, whole("duration-ticks", 300));
+
+        Location at = caster.getLocation();
+        sound("start-sound", "BLOCK_PORTAL_TRIGGER", at);
+        fx().spiral(at, str("helix-particle", "PORTAL"), whole("helix-particle-count", 60));
+        fx().spawnParticle(at.clone().add(0, 1, 0), str("enchant-particle", "ENCHANT"),
+                whole("enchant-particle-count", 40), 0.6, 0.1);
+        fx().spawnParticle(at, str("cloud-particle", "CLOUD"), whole("cloud-particle-count", 20), 0.4, 0.02);
+
+        plugin.getTransformManager().start(caster, form, duration);
+        plugin.getActionBarManager().notice(caster, "&dTransformed into &e" + form.id());
+    }
 }

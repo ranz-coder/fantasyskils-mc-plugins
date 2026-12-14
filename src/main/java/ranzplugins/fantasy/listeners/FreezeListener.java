@@ -1,51 +1,82 @@
 package ranzplugins.fantasy.listeners;
 
-import ranzplugins.fantasy.Main;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityToggleGlideEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.player.PlayerToggleSprintEvent;
+import org.bukkit.event.player.PlayerVelocityEvent;
+import ranzplugins.fantasy.Main;
 
-/**
- * Keeps frozen players anchored at their freeze location. Head rotation is
- * allowed; X/Y/Z movement is reverted.
- */
-public class FreezeListener implements Listener {
+public final class FreezeListener implements Listener {
+    private final Main plugin;
 
-  private final Main plugin;
-
-  public FreezeListener(Main plugin) {
-    this.plugin = plugin;
-  }
-
-  @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-  public void onMove(PlayerMoveEvent e) {
-    Player p = e.getPlayer();
-    if (!plugin.getFreezeManager().isFrozen(p)) return;
-    Location to = e.getTo();
-    Location from = e.getFrom();
-    if (to == null) return;
-    // Lock position but preserve the destination yaw/pitch so players can
-    // still look around. A world change is rejected as well.
-    boolean moved = from.getWorld() != to.getWorld()
-        || Double.compare(to.getX(), from.getX()) != 0
-        || Double.compare(to.getY(), from.getY()) != 0
-        || Double.compare(to.getZ(), from.getZ()) != 0;
-    if (moved) {
-      Location locked = from.clone();
-      locked.setYaw(to.getYaw());
-      locked.setPitch(to.getPitch());
-      e.setTo(locked);
+    public FreezeListener(Main plugin) {
+        this.plugin = plugin;
     }
-  }
 
-  @EventHandler
-  public void onSprint(PlayerToggleSprintEvent e) {
-    if (plugin.getFreezeManager().isFrozen(e.getPlayer())) {
-      e.setCancelled(true);
+    /** Position goes back to the anchor; yaw and pitch pass through. */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onMove(PlayerMoveEvent event) {
+        if (event instanceof PlayerTeleportEvent) return;
+        Player player = event.getPlayer();
+        Location to = event.getTo();
+        Location from = event.getFrom();
+        if (to == null) return;
+        Location anchor = plugin.getFreezeManager().anchorOf(player);
+        if (anchor != null) {
+            if (to.getWorld() == anchor.getWorld() && (to.getX() != anchor.getX()
+                    || to.getY() != anchor.getY() || to.getZ() != anchor.getZ())) {
+                anchor.setYaw(to.getYaw());
+                anchor.setPitch(to.getPitch());
+                event.setTo(anchor);
+            }
+            return;
+        }
+        // Countdown hold: no walking, but falling is allowed. Nothing is stored on the player.
+        if (plugin.getGameManager().isCountdownPhase()
+                && plugin.getConfig().getBoolean("game.hold-players-during-countdown", true)
+                && plugin.getGameManager().isParticipant(player.getUniqueId())
+                && (to.getX() != from.getX() || to.getZ() != from.getZ() || to.getY() > from.getY())) {
+            event.setTo(new Location(from.getWorld(), from.getX(), Math.min(from.getY(), to.getY()),
+                    from.getZ(), to.getYaw(), to.getPitch()));
+        }
     }
-  }
+
+    /** Compared by name because the chorus constant differs between versions. */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onEscape(PlayerTeleportEvent event) {
+        if (!plugin.getFreezeManager().isFrozen(event.getPlayer())) return;
+        String cause = event.getCause().name();
+        if (cause.equals("ENDER_PEARL") || cause.equals("CHORUS_FRUIT") || cause.equals("CONSUMABLE_EFFECT")) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onTeleported(PlayerTeleportEvent event) {
+        if (event.getTo() != null) plugin.getFreezeManager().moveAnchor(event.getPlayer(), event.getTo());
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onVelocity(PlayerVelocityEvent event) {
+        if (plugin.getFreezeManager().isFrozen(event.getPlayer())) event.setCancelled(true);
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onSprint(PlayerToggleSprintEvent event) {
+        if (event.isSprinting() && plugin.getFreezeManager().isFrozen(event.getPlayer())) {
+            event.setCancelled(true);
+            event.getPlayer().setSprinting(false);
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onGlide(EntityToggleGlideEvent event) {
+        if (event.isGliding() && plugin.getFreezeManager().isFrozen(event.getEntity())) event.setCancelled(true);
+    }
 }

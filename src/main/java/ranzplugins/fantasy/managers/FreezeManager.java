@@ -1,196 +1,171 @@
 package ranzplugins.fantasy.managers;
 
-import ranzplugins.fantasy.Main;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.logging.Level;
+import org.bukkit.Bukkit;
+import org.bukkit.FluidCollisionMode;
 import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
+import org.bukkit.World;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.util.RayTraceResult;
 import org.bukkit.util.Vector;
-
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import ranzplugins.fantasy.Main;
 
 /**
- * True anti-jump freeze. Frozen entities are completely locked to their
- * anchor location for the freeze duration: every tick we zero their
- * velocity, and any drift in X / Y / Z (including upward jump drift) is
- * immediately snapped back to the anchor while preserving the entity's
- * current yaw and pitch so smooth head rotation is still allowed.
- *
- * <p>The manager also remembers the set of entities that were frozen in
- * the most recent freeze wave, so the post-freeze SLOWNESS potion can be
- * applied <em>only</em> to those targets (and never to fellow Speedrunners
- * who were never frozen).
- *
- * <p>Works for both {@link Player} and non-player {@link LivingEntity}
- * mobs; the per-tick re-anchor task covers both since PlayerMoveEvent
- * alone is not enough to stop jumps server-side.
+ * Holds frozen targets on an anchor point every tick. Looking around is allowed; walking, jumping
+ * and climbing are undone. When the time is up, only those targets get the follow-up slowness.
  */
-public class FreezeManager {
-
-  private final Main plugin;
-  private final ConcurrentHashMap<UUID, Long> frozenUntil = new ConcurrentHashMap<>();
-  private final ConcurrentHashMap<UUID, Location> frozenAt = new ConcurrentHashMap<>();
-  private final ConcurrentHashMap<UUID, BukkitTask> anchorTasks = new ConcurrentHashMap<>();
-  private final ConcurrentHashMap<UUID, BukkitTask> anchorExpiryTasks = new ConcurrentHashMap<>();
-
-  /** Snapshot of entities frozen in the most recent freeze wave (cleared
-   *  when post-freeze slowness has been applied). */
-  private final ConcurrentHashMap<UUID, Long> recentlyFrozen = new ConcurrentHashMap<>();
-
-  public FreezeManager(Main plugin) {
-    this.plugin = plugin;
-  }
-
-  public void freeze(LivingEntity e, long durationMillis) {
-    if (e == null) return;
-    UUID id = e.getUniqueId();
-    frozenUntil.put(id, System.currentTimeMillis() + durationMillis);
-    frozenAt.put(id, groundSnap(e.getLocation().clone()));
-    recentlyFrozen.put(id, System.currentTimeMillis() + durationMillis + 10_000L);
-    startAnchorTask(e, durationMillis);
-  }
-
-  /** Snap the anchor to the entity's current feet position (no Y rounding —
-   *  we want the exact spot they were standing on when frozen). */
-  private Location groundSnap(Location loc) {
-    if (loc == null) return null;
-    return loc.clone();
-  }
-
-  private void startAnchorTask(LivingEntity e, long durationMillis) {
-    if (e == null) return;
-    UUID id = e.getUniqueId();
-    // Cancel any existing anchor task for this entity first.
-    BukkitTask prev = anchorTasks.remove(id);
-    if (prev != null) {
-      try { prev.cancel(); } catch (IllegalStateException ignored) {}
+public final class FreezeManager {
+    private static final class Frozen {
+        LivingEntity target;
+        UUID caster;
+        Location anchor;
+        int ticksLeft;
     }
-    final int ticks = (int) Math.max(1, Math.min(12000, durationMillis / 50L));
-    BukkitTask oldExpiry = anchorExpiryTasks.remove(id);
-    if (oldExpiry != null) {
-      try { oldExpiry.cancel(); } catch (IllegalStateException ignored) {}
-      try { plugin.getTaskManager().cancel(oldExpiry); } catch (Throwable ignored) {}
+
+    private final Main plugin;
+    private final NamespacedKey aiKey;
+    private final Map<UUID, Frozen> frozen = new HashMap<>();
+    private BukkitTask task;
+
+    public FreezeManager(Main plugin) {
+        this.plugin = plugin;
+        this.aiKey = new NamespacedKey(plugin, "frozen_had_ai");
     }
-    final LivingEntity ent = e;
-    BukkitTask task = plugin.getServer().getScheduler().runTaskTimer(plugin, () -> {
-      try {
-        if (ent == null || ent.isDead() || !ent.isValid()) {
-          cancelAnchor(id);
-          return;
+
+    public void freeze(Player caster, LivingEntity target, int ticks) {
+        release(target.getUniqueId());
+        target.leaveVehicle();
+        Frozen state = new Frozen();
+        state.target = target;
+        state.caster = caster.getUniqueId();
+        state.anchor = snapToGround(target.getLocation());
+        state.ticksLeft = ticks;
+        if (target instanceof Player player) {
+            player.setSprinting(false);
+            player.setGliding(false);
+        } else {
+            // Saved on the mob so that a crash mid-freeze cannot leave it without AI.
+            target.getPersistentDataContainer()
+                    .set(aiKey, PersistentDataType.BYTE, (byte) (target.hasAI() ? 1 : 0));
+            target.setAI(false);
         }
-        if (!isFrozen(ent)) {
-          cancelAnchor(id);
-          return;
+        frozen.put(target.getUniqueId(), state);
+        hold(state);
+        if (task == null) task = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
+    }
+
+    /** Someone frozen mid-air is held on the floor below, not in the air. */
+    private Location snapToGround(Location from) {
+        World world = from.getWorld();
+        if (world == null) return from;
+        RayTraceResult hit = world.rayTraceBlocks(from.clone().add(0, 0.1, 0), new Vector(0, -1, 0), 64,
+                FluidCollisionMode.NEVER, true);
+        if (hit == null) return from;
+        Location ground = from.clone();
+        ground.setY(Math.min(from.getY(), hit.getHitPosition().getY()));
+        return ground;
+    }
+
+    private void tick() {
+        for (Frozen state : new ArrayList<>(frozen.values())) {
+            try {
+                LivingEntity target = state.target;
+                if (!target.isValid() || target.isDead()) {
+                    release(target.getUniqueId());
+                    continue;
+                }
+                if (state.ticksLeft-- <= 0) {
+                    release(target.getUniqueId());
+                    slow(target);
+                    continue;
+                }
+                hold(state);
+                if (state.ticksLeft % 5 == 0) {
+                    plugin.getEffectManager().spawnParticle(target.getLocation().add(0, 1, 0),
+                            plugin.getConfig().getString("skills.ice.freeze-particle", "SNOWFLAKE"),
+                            6, 0.4, 0.01);
+                }
+            } catch (RuntimeException e) {
+                plugin.getLogger().log(Level.WARNING, "Freeze tick failed", e);
+                release(state.target.getUniqueId());
+            }
         }
-        Location anchor = frozenAt.get(id);
-        if (anchor == null) return;
-        Location cur = ent.getLocation();
-        // Zero velocity every tick (prevents jump / knockback / glide).
-        try { ent.setVelocity(new Vector(0, 0, 0)); } catch (Throwable ignored) {}
-        // Snap back any drift in X / Y / Z (including upward jump drift).
-        if (cur.getWorld() != anchor.getWorld()
-            || cur.getX() != anchor.getX()
-            || cur.getY() != anchor.getY()
-            || cur.getZ() != anchor.getZ()) {
-          Location back = anchor.clone();
-          back.setYaw(cur.getYaw());
-          back.setPitch(cur.getPitch());
-          try { ent.teleport(back); } catch (Throwable ignored) {}
+        if (frozen.isEmpty() && task != null) {
+            task.cancel();
+            task = null;
         }
-      } catch (Throwable ignored) {}
-    }, 1L, 1L);
-    plugin.getTaskManager().registerMatchTask(task);
-    anchorTasks.put(id, task);
-    // Auto-cancel after the freeze expires.
-    BukkitTask cancel = plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
-      anchorExpiryTasks.remove(id);
-      cancelAnchor(id);
-    }, ticks + 2L);
-    anchorExpiryTasks.put(id, cancel);
-    plugin.getTaskManager().registerMatchTask(cancel);
-  }
-
-  private void cancelAnchor(UUID id) {
-    BukkitTask t = anchorTasks.remove(id);
-    if (t != null) {
-      try { t.cancel(); } catch (IllegalStateException ignored) {}
-      try { plugin.getTaskManager().cancel(t); } catch (Throwable ignored) {}
     }
-    BukkitTask expiry = anchorExpiryTasks.remove(id);
-    if (expiry != null) {
-      try { expiry.cancel(); } catch (IllegalStateException ignored) {}
-      try { plugin.getTaskManager().cancel(expiry); } catch (Throwable ignored) {}
+
+    private void hold(Frozen state) {
+        LivingEntity target = state.target;
+        target.setVelocity(new Vector(0, 0, 0));
+        target.setFallDistance(0f);
+        Location now = target.getLocation();
+        Location anchor = state.anchor;
+        if (now.getWorld() == anchor.getWorld() && now.getX() == anchor.getX()
+                && now.getY() == anchor.getY() && now.getZ() == anchor.getZ()) return;
+        Location back = anchor.clone();
+        back.setYaw(now.getYaw());
+        back.setPitch(now.getPitch());
+        target.teleport(back);
     }
-  }
 
-  public boolean isFrozen(LivingEntity e) {
-    if (e == null) return false;
-    Long until = frozenUntil.get(e.getUniqueId());
-    if (until == null) return false;
-    if (until <= System.currentTimeMillis()) {
-      frozenUntil.remove(e.getUniqueId());
-      frozenAt.remove(e.getUniqueId());
-      return false;
+    private void slow(LivingEntity target) {
+        String path = "skills.ice.post-slow.";
+        plugin.getEffectManager().applyPotion(target,
+                plugin.getConfig().getString(path + "potion", "SLOWNESS"),
+                plugin.getConfig().getInt(path + "duration-ticks", 100),
+                plugin.getConfig().getInt(path + "amplifier", 1),
+                plugin.getConfig().getBoolean(path + "ambient", true),
+                plugin.getConfig().getBoolean(path + "particles", true));
     }
-    return true;
-  }
 
-  public Location frozenLocation(LivingEntity e) {
-    return e == null ? null : frozenAt.get(e.getUniqueId());
-  }
-
-  public void unfreeze(LivingEntity e) {
-    if (e == null) return;
-    UUID id = e.getUniqueId();
-    frozenUntil.remove(id);
-    frozenAt.remove(id);
-    cancelAnchor(id);
-  }
-
-  public void unfreeze(UUID id) {
-    if (id == null) return;
-    frozenUntil.remove(id);
-    frozenAt.remove(id);
-    cancelAnchor(id);
-  }
-
-  /** Returns true if the entity was frozen in the last freeze wave and
-   *  should receive post-freeze SLOWNESS. */
-  public boolean wasRecentlyFrozen(LivingEntity e) {
-    if (e == null) return false;
-    Long until = recentlyFrozen.get(e.getUniqueId());
-    if (until == null) return false;
-    if (until <= System.currentTimeMillis()) {
-      recentlyFrozen.remove(e.getUniqueId());
-      return false;
+    public boolean isFrozen(Entity entity) {
+        return entity != null && frozen.containsKey(entity.getUniqueId());
     }
-    return true;
-  }
 
-  /** Clears the "recently frozen" marker for an entity (called after
-   *  applying post-freeze slowness). */
-  public void clearRecentlyFrozen(LivingEntity e) {
-    if (e != null) recentlyFrozen.remove(e.getUniqueId());
-  }
-
-  public void cleanup(Player p) {
-    if (p != null) {
-      UUID id = p.getUniqueId();
-      unfreeze(id);
-      recentlyFrozen.remove(id);
+    public Location anchorOf(Player player) {
+        Frozen state = frozen.get(player.getUniqueId());
+        return state == null ? null : state.anchor.clone();
     }
-  }
 
-  public void cleanupAll() {
-    java.util.Set<UUID> ids = new java.util.HashSet<>(anchorTasks.keySet());
-    ids.addAll(anchorExpiryTasks.keySet());
-    ids.addAll(frozenUntil.keySet());
-    for (UUID id : ids) cancelAnchor(id);
-    anchorTasks.clear();
-    anchorExpiryTasks.clear();
-    frozenUntil.clear();
-    frozenAt.clear();
-    recentlyFrozen.clear();
-  }
+    /** For teleports by admins or other plugins, so the freeze follows. */
+    public void moveAnchor(Player player, Location to) {
+        Frozen state = frozen.get(player.getUniqueId());
+        if (state != null) state.anchor = to.clone();
+    }
+
+    /** Ends a freeze without the follow-up slowness. */
+    public void release(UUID id) {
+        Frozen state = frozen.remove(id);
+        if (state != null) restore(state.target);
+    }
+
+    public void releaseCastBy(UUID caster) {
+        new ArrayList<>(frozen.values()).stream()
+                .filter(state -> state.caster.equals(caster))
+                .forEach(state -> release(state.target.getUniqueId()));
+    }
+
+    public void releaseAll() {
+        new ArrayList<>(frozen.keySet()).forEach(this::release);
+    }
+
+    /** Gives a mob its AI back. Safe on anything. */
+    public void restore(Entity entity) {
+        if (!(entity instanceof LivingEntity living) || entity instanceof Player) return;
+        Byte hadAi = living.getPersistentDataContainer().get(aiKey, PersistentDataType.BYTE);
+        if (hadAi == null || frozen.containsKey(living.getUniqueId())) return;
+        living.setAI(hadAi == 1);
+        living.getPersistentDataContainer().remove(aiKey);
+    }
 }

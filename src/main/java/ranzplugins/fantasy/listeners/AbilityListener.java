@@ -1,125 +1,72 @@
 package ranzplugins.fantasy.listeners;
 
-import ranzplugins.fantasy.Main;
-import ranzplugins.fantasy.managers.RoleManager;
-import ranzplugins.fantasy.skills.SkillType;
-import ranzplugins.fantasy.skills.TransformSkill;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
 import org.bukkit.entity.Player;
-import org.bukkit.entity.Item;
-import org.bukkit.block.Block;
-import org.bukkit.util.Vector;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
-import org.bukkit.inventory.ItemStack;
+import org.bukkit.event.player.PlayerQuitEvent;
+import ranzplugins.fantasy.Main;
+import ranzplugins.fantasy.managers.TransformManager;
+import ranzplugins.fantasy.skills.SkillType;
 
-public class AbilityListener implements Listener {
+public final class AbilityListener implements Listener {
+    private final Main plugin;
+    private final Map<UUID, Long> lastUse = new HashMap<>();
 
-  private final Main plugin;
-
-  public AbilityListener(Main plugin) {
-    this.plugin = plugin;
-  }
-
-  @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-  public void onInteract(PlayerInteractEvent e) {
-    Player p = e.getPlayer();
-    ItemStack item = e.getItem();
-    SkillType type = plugin.getItemManager().getSkillType(item);
-    if (type == null) return;
-
-    if (e.getAction() == Action.RIGHT_CLICK_AIR || e.getAction() == Action.RIGHT_CLICK_BLOCK) {
-      if (!plugin.getDataManager().isAbilitiesEnabled(p)) return;
-      if (plugin.getRoleManager().getRole(p) != RoleManager.Role.SPEEDRUNNER) return;
-      if (plugin.getDataManager().isEliminated(p)) return;
-      // Match-only abilities: items only cast during an active match.
-      if (plugin.getGameManager() == null || !plugin.getGameManager().isMatchActive()) {
-        plugin.getEffectManager().sendActionBar(p, "§cSkills can only be used during an active match.");
-        return;
-      }
-
-      e.setCancelled(true);
-
-      if (type == SkillType.TRANSFORM && e.getAction() == Action.RIGHT_CLICK_BLOCK && e.getClickedBlock() != null) {
-        if (p.isSneaking()) {
-          TransformSkill ts = (TransformSkill) plugin.getSkillManager().get(SkillType.TRANSFORM);
-          if (ts != null) ts.cycleForm(p);
-        } else {
-          Block block = e.getClickedBlock();
-          plugin.getTransformManager().captureBlock(p, block.getType());
-        }
-        return;
-      }
-
-      // A dropped item is not interactable on every server build, so resolve
-      // a nearby item in the player's view before treating right-click-air as
-      // a Transform cast.
-      if (type == SkillType.TRANSFORM && e.getAction() == Action.RIGHT_CLICK_AIR && !p.isSneaking()) {
-        Item lookedAt = findLookedAtItem(p);
-        if (lookedAt != null) {
-          plugin.getTransformManager().captureTarget(p, lookedAt);
-          return;
-        }
-      }
-
-      // Sneak+RC for Transform cycles form instead of casting.
-      if (type == SkillType.TRANSFORM && p.isSneaking()) {
-        TransformSkill ts = (TransformSkill) plugin.getSkillManager().get(SkillType.TRANSFORM);
-        if (ts != null) ts.cycleForm(p);
-        return;
-      }
-
-      // Casting any skill breaks an active transform (except Transform itself, which toggles).
-      if (type != SkillType.TRANSFORM && plugin.getTransformManager().isTransformed(p)) {
-        plugin.getTransformManager().endTransform(p);
-      }
-
-      plugin.getSkillManager().cast(p, type);
+    public AbilityListener(Main plugin) {
+        this.plugin = plugin;
     }
-  }
 
-  /** Right-click a Mob / Item entity while holding the Transform skill
-   *  item to capture that entity's form as the next disguise target. */
-  private Item findLookedAtItem(Player player) {
-    if (player == null || !player.isOnline() || player.getWorld() == null) return null;
-    try {
-      var eye = player.getEyeLocation();
-      Vector direction = eye.getDirection().normalize();
-      Item best = null;
-      double bestDistance = Double.MAX_VALUE;
-      for (var entity : player.getWorld().getNearbyEntities(eye, 4.0, 4.0, 4.0)) {
-        if (!(entity instanceof Item item) || !item.isValid() || item.isDead()) continue;
-        if (!player.hasLineOfSight(item)) continue;
-        Vector toItem = item.getLocation().add(0, 0.15, 0).toVector().subtract(eye.toVector());
-        double distanceSquared = toItem.lengthSquared();
-        if (distanceSquared <= 0.01 || distanceSquared > 16.0) continue;
-        double alignment = direction.dot(toItem.normalize());
-        if (alignment < 0.88) continue;
-        if (distanceSquared < bestDistance) {
-          bestDistance = distanceSquared;
-          best = item;
-        }
-      }
-      return best;
-    } catch (Throwable ignored) {
-      return null;
+    // Deliberately not ignoreCancelled: a right-click on air arrives already "cancelled".
+    @EventHandler(priority = EventPriority.HIGH)
+    public void onInteract(PlayerInteractEvent event) {
+        if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        SkillType type = plugin.getItemManager().getSkillType(event.getItem());
+        if (type == null) return;
+        boolean denied = event.useItemInHand() == Event.Result.DENY;
+        event.setCancelled(true); // never place, ignite or throw, match or not
+        if (!denied) use(event.getPlayer(), type);
     }
-  }
 
-  @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-  public void onInteractEntity(PlayerInteractEntityEvent e) {
-    Player p = e.getPlayer();
-    ItemStack main = p.getInventory().getItemInMainHand();
-    SkillType type = plugin.getItemManager().getSkillType(main);
-    if (type != SkillType.TRANSFORM) return;
-    if (!plugin.getDataManager().isAbilitiesEnabled(p)) return;
-    if (plugin.getRoleManager().getRole(p) != RoleManager.Role.SPEEDRUNNER) return;
-    if (plugin.getGameManager() == null || !plugin.getGameManager().isMatchActive()) return;
-    // Capture the target form (Mob / Item / fallback Block).
-    try { plugin.getTransformManager().captureTarget(p, e.getRightClicked()); } catch (Throwable ignored) {}
-    e.setCancelled(true);
-  }
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onInteractEntity(PlayerInteractEntityEvent event) {
+        Player player = event.getPlayer();
+        // A disguise mob must not be sheared, dyed, traded with and so on.
+        if (event.getRightClicked().getScoreboardTags().contains(TransformManager.DISGUISE_TAG)) {
+            event.setCancelled(true);
+        }
+        SkillType type = plugin.getItemManager()
+                .getSkillType(player.getInventory().getItem(event.getHand()));
+        if (type == null) return;
+        event.setCancelled(true);
+        if (type == SkillType.TRANSFORM && !player.isSneaking()) {
+            plugin.getSkillManager().transform().capture(player, event.getRightClicked());
+        }
+        use(player, type);
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        lastUse.remove(event.getPlayer().getUniqueId());
+    }
+
+    /** One click can fire two events, hence the short debounce. */
+    private void use(Player player, SkillType type) {
+        long now = System.currentTimeMillis();
+        Long previous = lastUse.put(player.getUniqueId(), now);
+        if (previous != null && now - previous < 150) return;
+        if (type == SkillType.TRANSFORM && player.isSneaking()
+                && plugin.getSkillManager().blockedReason(player) == null) {
+            plugin.getSkillManager().transform().cycleForm(player);
+            return;
+        }
+        plugin.getSkillManager().cast(player, type);
+    }
 }

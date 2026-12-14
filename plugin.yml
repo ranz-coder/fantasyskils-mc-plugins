@@ -1,35 +1,21 @@
 name: FantasyElements
-version: '1.2.1'
+version: '${project.version}'
 main: ranzplugins.fantasy.Main
 api-version: '1.21'
-description: Hunter vs Speedrunner elemental abilities with safe PacketEvents integration (Revision v3.1).
+description: Hunter vs Speedrunner elemental ability matches.
 authors: [ranzplugins]
-softdepend: [PacketEvents]
+softdepend: [packetevents]
 commands:
   fskill:
-    description: Manage roles, kits, abilities, GUI, and the match loop.
-    usage: |
-      /fskill gui
-      /fskill role <player> <hunter|speedrunner|none>
-      /fskill <player> <true|false>
-      /fskill kits <give|reset>
-      /fskill start <countdown_duration> <survive_duration>   (e.g. 10s 5m, 1m30s 2h, 30 1d)
-      /fskill stop
-      /fskill reload
+    description: Manage roles, abilities, kits and matches, or cast a skill.
+    usage: /fskill <gui|skill|role|player|kits|start|stop|reload>
   skill:
-    description: Quick skill access (GUI or direct cast) and admin shortcuts.
-    usage: |
-      /skill gui
-      /skill <freeze|bomb|wind|sand|water|transform>
-      /skill role <player> <hunter|speedrunner|none>
-      /skill <player> <true|false>
-      /skill start <countdown_duration> <survive_duration>
-      /skill stop
-      /skill reload
+    description: Open the skill GUI or cast a skill.
+    usage: /skill <gui|skill|role|player|kits|start|stop|reload>
 permissions:
   fantasy.admin:
-    description: Manage roles, abilities, kits, GUI, and the match.
+    description: Manage roles, abilities, kits and matches.
     default: op
   fantasy.use:
-    description: Use /skill to open the GUI or cast unlocked skills.
+    description: Open the skill GUI and cast skills.
     default: true

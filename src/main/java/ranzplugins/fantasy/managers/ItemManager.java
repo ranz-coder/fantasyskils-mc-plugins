@@ -1,114 +1,69 @@
 package ranzplugins.fantasy.managers;
 
-import ranzplugins.fantasy.Main;
-import ranzplugins.fantasy.skills.SkillType;
 import com.cryptomorin.xseries.XMaterial;
-import org.bukkit.ChatColor;
+import java.util.List;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
-import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.ItemFlag;
+import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.inventory.meta.ItemMeta;
-import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
+import ranzplugins.fantasy.Main;
+import ranzplugins.fantasy.skills.SkillType;
 
-import java.util.ArrayList;
-import java.util.List;
+/** Skill items are identified only by their PDC tag. */
+public final class ItemManager {
+    private final NamespacedKey key;
 
-public class ItemManager {
-
-  public static final String PDC_KEY = "fantasy_skill_id";
-
-  private final Main plugin;
-  private final NamespacedKey skillKey;
-
-  public ItemManager(Main plugin) {
-    this.plugin = plugin;
-    this.skillKey = new NamespacedKey(plugin, PDC_KEY);
-  }
-
-  public NamespacedKey skillKey() { return skillKey; }
-
-  public ItemStack createSkillItem(SkillType type) {
-    XMaterial xm = type.getMaterial();
-    ItemStack stack = xm.parseItem();
-    if (stack == null) return null;
-    ItemMeta meta = stack.getItemMeta();
-    if (meta == null) return stack;
-    meta.setDisplayName(type.getDisplayName());
-    List<String> lore = new ArrayList<>();
-    lore.add(ChatColor.GRAY + type.getDescription());
-    lore.add(ChatColor.DARK_GRAY + "Skill: " + type.name());
-    meta.setLore(lore);
-    meta.addEnchant(Enchantment.UNBREAKING, 1, true);
-    meta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
-    meta.getPersistentDataContainer().set(skillKey, PersistentDataType.STRING, type.name());
-    stack.setItemMeta(meta);
-    return stack;
-  }
-
-  public SkillType getSkillType(ItemStack stack) {
-    if (stack == null || !stack.hasItemMeta()) return null;
-    ItemMeta meta = stack.getItemMeta();
-    if (meta == null) return null;
-    PersistentDataContainer pdc = meta.getPersistentDataContainer();
-    String id = pdc.get(skillKey, PersistentDataType.STRING);
-    if (id == null) return null;
-    try {
-      return SkillType.valueOf(id);
-    } catch (IllegalArgumentException e) {
-      return null;
+    public ItemManager(Main plugin) {
+        this.key = new NamespacedKey(plugin, "fantasy_skill_id");
     }
-  }
 
-  public boolean isSkillItem(ItemStack stack) {
-    return getSkillType(stack) != null;
-  }
-
-  public int countOwnedSkills(Player p) {
-    if (p == null || !p.isOnline()) return 0;
-    int count = 0;
-    boolean[] seen = new boolean[SkillType.values().length];
-    for (ItemStack s : p.getInventory().getContents()) {
-      SkillType t = getSkillType(s);
-      if (t != null && !seen[t.ordinal()]) {
-        seen[t.ordinal()] = true;
-        count++;
-      }
+    public ItemStack createSkillItem(SkillType type) {
+        Material material = type.getMaterial().parseMaterial();
+        ItemStack item = new ItemStack(material == null ? Material.PAPER : material);
+        ItemMeta meta = item.getItemMeta();
+        if (meta == null) return item;
+        meta.setDisplayName(type.getDisplayName());
+        meta.setLore(List.of(EffectManager.color("&7" + type.getDescription())));
+        meta.setEnchantmentGlintOverride(true);
+        meta.setMaxStackSize(1);
+        meta.getPersistentDataContainer().set(key, PersistentDataType.STRING, type.name());
+        item.setItemMeta(meta);
+        return item;
     }
-    return count;
-  }
 
-  public boolean hasSkill(Player p, SkillType type) {
-    if (p == null || type == null || !p.isOnline()) return false;
-    for (ItemStack s : p.getInventory().getContents()) {
-      SkillType t = getSkillType(s);
-      if (t == type) return true;
+    public SkillType getSkillType(ItemStack item) {
+        if (item == null || item.getType() == Material.AIR || !item.hasItemMeta()) return null;
+        ItemMeta meta = item.getItemMeta();
+        if (meta == null) return null;
+        return SkillType.parse(meta.getPersistentDataContainer().get(key, PersistentDataType.STRING));
     }
-    return false;
-  }
 
-  public boolean giveSkillItem(Player p, SkillType type) {
-    if (p == null || type == null || !p.isOnline() || hasSkill(p, type)) return false;
-    ItemStack stack = createSkillItem(type);
-    if (stack == null) return false;
-    int slot = p.getInventory().firstEmpty();
-    // Skill items must never be dropped into the world. If the inventory is
-    // full, delivery retries later instead of creating a pickup/dupe path.
-    if (slot < 0) return false;
-    p.getInventory().setItem(slot, stack);
-    try { p.updateInventory(); } catch (Throwable ignored) {}
-    return true;
-  }
-
-  public void removeAllSkillItems(Player p) {
-    if (p == null) return;
-    var inv = p.getInventory();
-    for (int i = 0; i < inv.getSize(); i++) {
-      ItemStack s = inv.getItem(i);
-      if (isSkillItem(s)) inv.setItem(i, null);
+    public boolean isSkillItem(ItemStack item) {
+        return getSkillType(item) != null;
     }
-    p.updateInventory();
-  }
+
+    public boolean hasSkill(Player player, SkillType type) {
+        if (getSkillType(player.getItemOnCursor()) == type) return true;
+        for (ItemStack item : player.getInventory().getContents()) {
+            if (getSkillType(item) == type) return true;
+        }
+        return false;
+    }
+
+    /** Gives the item unless already owned. A full inventory waits; nothing is ever dropped. */
+    public boolean giveSkillItem(Player player, SkillType type) {
+        if (hasSkill(player, type)) return false;
+        return player.getInventory().addItem(createSkillItem(type)).isEmpty();
+    }
+
+    public void removeAllSkillItems(Player player) {
+        PlayerInventory inventory = player.getInventory();
+        for (int slot = 0; slot < inventory.getSize(); slot++) {
+            if (isSkillItem(inventory.getItem(slot))) inventory.setItem(slot, null);
+        }
+        if (isSkillItem(player.getItemOnCursor())) player.setItemOnCursor(null);
+    }
 }
