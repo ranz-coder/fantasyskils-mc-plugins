@@ -1,3 +1,4 @@
+```markdown
 # FantasyElements
 
 **Revision:** v3.1  
@@ -62,6 +63,8 @@ FantasyElements/
 ├── pom.xml
 ├── plugin.yml
 ├── config.yml
+├── README.md
+├── LICENSE
 └── src/
     └── main/
         ├── java/
@@ -234,9 +237,28 @@ Paket source-only berisi kode Java, `pom.xml`, `plugin.yml`, dan `config.yml`. P
 
 ## License
 
-Lisensi belum ditentukan dalam paket source ini. Tetapkan dan sertakan file lisensi sebelum mendistribusikan ulang proyek kepada publik.
+Proyek ini dilisensikan di bawah **MIT License**.
 
----
+```
+MIT License
 
-**FantasyElements v3.1 — Version 1.2.1**  
-Package: `ranzplugins.fantasy`
+Copyright (c) 2026 ranzplugins
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE
+```
